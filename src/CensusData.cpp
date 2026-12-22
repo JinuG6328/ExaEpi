@@ -578,8 +578,11 @@ void CensusData::readWorkerflow (AgentContainer& pc, /*!< Agent container (parti
                 number = (unsigned int)rint(((Real)Ndaywork[to]) / ((Real)workgroup_size * (Start[to + 1] - Start[to])));
 
                 if (number) {
-                    workgroup_ptr[ip] = 1 + Random_int(number, engine);
-                    work_nborhood_ptr[ip] = workgroup_ptr[ip] % 4; // each workgroup is assigned to a neighborhood as well
+                    // Reserve groups 1..5 for educators assigned below. Keep the original
+                    // neighborhood and RNG stream for every ordinary worker.
+                    const int group = 1 + Random_int(number, engine);
+                    workgroup_ptr[ip] = SchoolCensusIDType::daycare_5 + group;
+                    work_nborhood_ptr[ip] = group % 4;
                 }
             }
         });
