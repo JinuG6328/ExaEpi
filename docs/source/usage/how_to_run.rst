@@ -48,7 +48,10 @@ The following are inputs for the overall simulation:
 * ``agent.nborhood_size`` (`int`, default ``500``)
     Size of neighborhood for home and work communities.
 * ``agent.workgroup_size`` (`int`, default ``20``)
-    Size of workgroups for work communities.
+    Size of workgroups for work communities. Census initialization reserves groups 1 through 5
+    in each community for educators. Other workers use groups starting at 6 and keep their
+    original work neighborhoods. A restart retains the saved workgroups. Regenerate Census
+    checkpoints made before this change to use the separate groups.
 * ``agent.urbanpop_filename`` (`string`)
     The path to the ``*.csv`` and ``*.idx`` files containing the UrbanPop data used to set initial conditions. For each input
     there should be two files, one with a ``.csv`` extension, and one with a ``.idx`` extension, both with the same name.
@@ -105,10 +108,12 @@ The following are inputs for the overall simulation:
     Compliance rate for agents withdrawing on day 2 when they have symptoms, per age groups u5, 6-17, 18-29, 30-49, 50-64, 64+.
     Should be 0.0 to 1.0. Set it to 0 if not using withdrawal.
 * ``disease.child_compliance`` (`float`, default ``0.5``)
-    Compliance rate for children when schools are closed. This reduces the probability of transmission within
-    neighborhood clusters, neighborhoods and communities.
+    Fractional reduction between 0 and 1. When the infectious person belongs to a closed
+    school, this reduction applies to household-cluster contacts involving a child and to
+    neighborhood and community contacts with a susceptible child.
 * ``disease.child_hh_closure`` (`float`, default ``2``)
-    Factor for increasing transmission by children within households when schools are closed.
+    Nonnegative multiplier for household contacts involving a child when the infectious
+    person belongs to a closed school. Both closure settings apply in fast interactions.
 * ``agent.student_teacher_ratio`` (`list of int`, default: ``0 15 15 15 15 15``)
     This option sets the desired student-teacher ratio for school levels (none, college, high, middle, elementary, daycare).
     The first entry is ignored and should always be set to 0. This option is only used with ``ic_type = census``.

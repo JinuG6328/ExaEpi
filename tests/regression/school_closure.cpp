@@ -1,0 +1,166 @@
+// CPU regression for the three fast contact kernels. All data are synthetic.
+#include "AgentContainer.H"
+#include <AMReX.H>
+#include <AMReX_ParmParse.H>
+#include <cmath>
+#include <iterator>
+
+#if defined(AMREX_USE_GPU) || !defined(FAST_INTERACTIONS)
+#error "This test requires a CPU build with FAST_INTERACTIONS"
+#endif
+
+namespace {
+struct Person {
+    int age, family, home, work, school, withdrawn, symptoms;
+};
+
+// Sources include children and adults with and without a school affiliation.
+// Receivers span the same family, a different family in the same cluster,
+// a separate cluster, and a withdrawn family member.
+constexpr Person people[] = {
+    {1, 0, 0, 0, 1, 0, SymptomStatus::symptomatic},
+    {3, 0, 0, 1, 0, 0, SymptomStatus::presymptomatic},
+    {3, 1, 0, 0, 1, 0, SymptomStatus::asymptomatic},
+    {0, 1, 0, 1, 0, 0, SymptomStatus::symptomatic},
+    {1, 0, 0, 1, 1, 1, SymptomStatus::asymptomatic},
+    {3, 4, 1, 0, 0, 0, SymptomStatus::symptomatic},
+    {1, 0, 0, 1, 0, 0, 0},
+    {3, 0, 0, 0, 1, 0, 0},
+    {0, 1, 0, 1, 1, 0, 0},
+    {2, 1, 0, 1, 0, 0, 0},
+    {1, 4, 1, 0, 1, 0, 0},
+    {1, 0, 0, 0, 1, 1, 0},
+};
+constexpr int sources = 6;
+constexpr int num_people = std::size(people);
+
+enum class Model { home, home_neighborhood, work_neighborhood };
+
+// Compute one pair from open-school rates, independently of the _SC tables
+// and fast kernels' counts and overlap corrections.
+double pairRate (Model model, const Person& src, const Person& dst, const DiseaseParm& p, bool closed) {
+    const bool child = src.age < AgeGroups::a18to29;
+    const bool receiver_child = dst.age < AgeGroups::a18to29;
+    const bool affected = closed && src.school > 0;
+    const bool withdrawn = src.withdrawn || dst.withdrawn;
+    double rate;
+    if (model == Model::home) {
+        if (src.family == dst.family) {
+            rate = child ? p.xmit_hh_child[dst.age] : p.xmit_hh_adult[dst.age];
+            if (affected && (child || receiver_child)) { rate *= p.child_HH_closure; }
+        } else {
+            if (withdrawn || src.family / 4 != dst.family / 4) { return 0; }
+            rate = child ? p.xmit_nc_child[dst.age] : p.xmit_nc_adult[dst.age];
+            if (affected && (child || receiver_child)) { rate *= 1 - p.child_compliance; }
+        }
+    } else {
+        if (withdrawn) { return 0; }
+        const bool same = model == Model::home_neighborhood ? src.home == dst.home : src.work == dst.work;
+        rate = same ? p.xmit_hood[dst.age] : p.xmit_comm[dst.age];
+        if (affected && receiver_child) { rate *= 1 - p.child_compliance; }
+    }
+    if (src.symptoms != SymptomStatus::symptomatic) { rate *= p.asymp_relative_inf; }
+    return (1 - p.vac_eff) * rate;
+}
+
+void runTest () {
+    using namespace amrex;
+    ParmParse overrides("disease_custom");
+    overrides.add("child_compliance", Real(0.25));
+    overrides.add("child_hh_closure", Real(1.25));
+
+    const auto geom = getGeometry(1);
+    const BoxArray ba(geom.Domain());
+    const DistributionMapping dm(ba);
+    AgentContainer agents(geom, dm, ba, 2, {"default", "custom"}, false, ExaEpi::ICType::Census);
+    agents.comm_mf.define(ba, dm, 1, 0);
+    agents.comm_mf.setVal(0);
+    AMREX_ALWAYS_ASSERT(agents.getDiseaseParameters_h(0)->child_compliance == 0.5);
+    AMREX_ALWAYS_ASSERT(agents.getDiseaseParameters_h(0)->child_HH_closure == 2);
+    AMREX_ALWAYS_ASSERT(agents.getDiseaseParameters_h(1)->child_compliance == 0.25);
+    AMREX_ALWAYS_ASSERT(agents.getDiseaseParameters_h(1)->child_HH_closure == 1.25);
+
+    for (MFIter mfi = agents.MakeMFIter(0); mfi.isValid(); ++mfi) {
+        auto& tile = agents.DefineAndReturnParticleTile(0, mfi);
+        tile.resize(num_people);
+        auto data = tile.getParticleTileData();
+        for (int i = 0; i < num_people; ++i) {
+            const auto& a = people[i];
+            setAgentData(data, i, 0, 0, geom.CellSizeArray(), i + 1, 0, a.age, a.family, a.home, agents.numDiseases());
+            data.m_idata[IntIdx::school_id][i] = a.school;
+            data.m_idata[IntIdx::school_closed][i] = 0;
+            data.m_idata[IntIdx::withdrawn][i] = a.withdrawn;
+            data.m_idata[IntIdx::work_nborhood][i] = a.work;
+            for (int d = 0; d < agents.numDiseases(); ++d) {
+                data.m_runtime_idata[i0(d) + IntIdxDisease::status][i] = i < sources ? Status::infected : Status::never;
+                data.m_runtime_idata[i0(d) + IntIdxDisease::symptomatic][i] = a.symptoms;
+                data.m_runtime_rdata[r0(d) + RealIdxDisease::disease_counter][i] = i < sources ? 1 : 0;
+            }
+        }
+    }
+
+    using TileData = AgentContainer::ParticleTileType::ParticleTileDataType;
+    using Particle = AgentContainer::ParticleType;
+    InteractionModHome<AgentContainer, TileData, Particle> home(false);
+    InteractionModHomeNborhood<AgentContainer, TileData, Particle> neighborhood(false);
+    InteractionModWorkNborhood<AgentContainer, TileData, Particle> work(false);
+    auto& tile = agents.GetParticles(0).begin()->second;
+    MultiFab mask(ba, dm, 1, 0);
+    mask.setVal(1);
+
+    auto check = [&](bool closed) {
+        AMREX_ALWAYS_ASSERT(agents.schoolsClosed() == closed);
+        for (Model model : {Model::home, Model::home_neighborhood, Model::work_neighborhood}) {
+            auto data = tile.getParticleTileData();
+            for (int i = 0; i < num_people; ++i) {
+                AMREX_ALWAYS_ASSERT(data.m_idata[IntIdx::school_closed][i] == (closed && people[i].school));
+                for (int d = 0; d < agents.numDiseases(); ++d) {
+                    data.m_runtime_rdata[r0(d) + RealIdxDisease::prob][i] = 1;
+                }
+            }
+            switch (model) {
+            case Model::home: home.interactAgents(agents, mask); break;
+            case Model::home_neighborhood: neighborhood.interactAgents(agents, mask); break;
+            case Model::work_neighborhood: work.interactAgents(agents, mask); break;
+            }
+            for (int d = 0; d < agents.numDiseases(); ++d) {
+                const auto& p = *agents.getDiseaseParameters_h(d);
+                for (int i = sources; i < num_people; ++i) {
+                    double expected = 1;
+                    for (int j = 0; j < sources; ++j) {
+                        expected *= 1 - pairRate(model, people[j], people[i], p, closed);
+                    }
+                    const double actual = data.m_runtime_rdata[r0(d) + RealIdxDisease::prob][i];
+                    if (!(std::abs(expected - actual) < 1.e-6)) {
+                        Print() << "model=" << static_cast<int>(model) << " closed=" << closed << " disease=" << d
+                                << " receiver=" << i << " expected=" << expected << " actual=" << actual << "\n";
+                        Abort("Fast contact probability differs from the pairwise calculation");
+                    }
+                }
+            }
+        }
+    };
+    check(false);
+    agents.schoolClosureStart();
+    check(true);
+    agents.schoolClosureStop();
+    check(false);
+
+    // Emulate loading per-particle flags into an open container, including
+    // a previously cached zero maximum. No checkpoint I/O is needed.
+    AMREX_ALWAYS_ASSERT(agents.getMaxGroup(IntIdx::school_closed) == 0);
+    for (int i = 0; i < num_people; ++i) {
+        tile.GetStructOfArrays().GetIntData(IntIdx::school_closed)[i] = people[i].school;
+    }
+    agents.restoreSchoolClosureState();
+    check(true);
+    Print() << "PASS: fast school-closure interactions, parameter overrides and flag restoration\n";
+}
+} // namespace
+
+int main (int argc, char** argv) {
+    amrex::Initialize(argc, argv);
+    runTest();
+    amrex::Finalize();
+    return 0;
+}
