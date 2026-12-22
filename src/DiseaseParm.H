@@ -84,8 +84,8 @@ struct DiseaseParm {
 
     Real vac_eff = Real(0.0);                  /*!< Vaccine efficacy */
 
-    Real child_compliance;                     /*!< Child compliance with masking ?? */
-    Real child_HH_closure;                     /*!< Multiplier for household contacts during school closure */
+    Real child_compliance = Real(0.5);         /*!< External contact reduction during school closure */
+    Real child_HH_closure = Real(2.0);         /*!< Household contact multiplier during school closure */
 
     Real immune_length_alpha = Real(1.0);      /*! alpha parameter for gamma distribution*/
     Real immune_length_beta = Real(1.0);       /*! beta parameter for gamma distribution*/

@@ -108,13 +108,8 @@ void DiseaseParm::readInputs (const std::string& a_pp_str /*!< Parmparse string 
     attributes.
 */
 void DiseaseParm::initialize () {
-    // Optimistic scenario: 50% reduction in external child contacts during school dismissal
-    //   or remote learning, and no change in household contacts
-    child_compliance = 0.5_rt;
-    child_HH_closure = 2.0_rt;
-    // Pessimistic scenario: 30% reduction in external child contacts during school dismissal
-    //   or remote learning, and 2x increase in household contacts
-    //  sch_compliance=0.3; sch_effect=2.0;
+    AMREX_ALWAYS_ASSERT(child_compliance >= 0.0_rt && child_compliance <= 1.0_rt);
+    AMREX_ALWAYS_ASSERT(child_HH_closure >= 0.0_rt);
 
     // Multiply contact rates by transmission probability given contact
     xmit_work *= p_trans;
@@ -135,7 +130,7 @@ void DiseaseParm::initialize () {
     }
 
     /*
-      Double household contact rate involving children, and reduce
+      Scale household contact rates involving children, and reduce
       other child-related contacts (neighborhood cluster, neigborhood,
       and community) by the compliance rate, child_compliance
     */
