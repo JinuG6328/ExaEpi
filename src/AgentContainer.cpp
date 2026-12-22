@@ -775,8 +775,18 @@ void AgentContainer::schoolClosureStop () {
     setSchoolClosed(0);
 }
 
+// The checkpoint stores the per-agent flags, not the derived fast-path switch.
+void AgentContainer::restoreSchoolClosureState () {
+    max_attribute_values[IntIdx::school_closed] = -1;
+    int closed = getMaxGroup(IntIdx::school_closed);
+    ParallelDescriptor::ReduceIntMax(closed);
+    m_schools_closed = closed > 0;
+}
+
 /*! \brief Set #IntIdx::school_closed to the given value for all agents with a school */
 void AgentContainer::setSchoolClosed (const int a_closed) {
+    m_schools_closed = a_closed != 0;
+    max_attribute_values[IntIdx::school_closed] = -1;
     for (int lev = 0; lev <= finestLevel(); ++lev) {
         auto& plev = GetParticles(lev);
 

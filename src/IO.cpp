@@ -266,6 +266,7 @@ void readCheckpointFile (const std::string restart_chkfile, /*!< checkpoint file
     }
 
     pc.Restart(restart_chkfile, "agents");
+    pc.restoreSchoolClosureState();
 
     pc.comm_mf.define(comm_mf_ptr->boxArray(), comm_mf_ptr->DistributionMap(), 1, 0);
     iMultiFab::Copy(pc.comm_mf, *comm_mf_ptr, 0, 0, 1, 0);

@@ -81,6 +81,8 @@ template <typename PCType, typename PTDType, typename PType>
 void InteractionModHomeNborhood<PCType, PTDType, PType>::fastInteractHomeNborhood (PCType& agents) {
     BL_PROFILE(__func__);
     int n_disease = agents.numDiseases();
+    // Keep infectious school affiliates in separate bins while schools are closed.
+    const int source_groups = agents.schoolsClosed() ? 2 : 1;
 
     HomeNborhoodCandidate<PTDType> isCandidate;
 
@@ -112,15 +114,16 @@ void InteractionModHomeNborhood<PCType, PTDType, PType>::fastInteractHomeNborhoo
             auto bin_size = getCommunityIndex.bin_size;
             auto comm_to_local_index_d = getCommunityIndex.comm_to_local_index_d;
 
-            int max_communities = getCommunityIndex.max();
+            const int max_communities = getCommunityIndex.max();
+            const int community_bins = max_communities * source_groups;
             int max_nborhood = agents.getMaxGroup(IntIdx::nborhood) + 1;
             // if (max_nborhood > np) { Print() << "max nborhood " << max_nborhood << " np " << np << "\n"; }
             // AMREX_ALWAYS_ASSERT(max_nborhood <= np);
 
-            infected_community_d[OMP_THREAD_NUM].resize(max_communities);
-            infected_nborhood_d[OMP_THREAD_NUM].resize(max_communities * max_nborhood);
-            infected_community_asymp_d[OMP_THREAD_NUM].resize(max_communities);
-            infected_nborhood_asymp_d[OMP_THREAD_NUM].resize(max_communities * max_nborhood);
+            infected_community_d[OMP_THREAD_NUM].resize(community_bins);
+            infected_nborhood_d[OMP_THREAD_NUM].resize(community_bins * max_nborhood);
+            infected_community_asymp_d[OMP_THREAD_NUM].resize(community_bins);
+            infected_nborhood_asymp_d[OMP_THREAD_NUM].resize(community_bins * max_nborhood);
             auto infected_community_d_ptr = infected_community_d[OMP_THREAD_NUM].data();
             auto infected_nborhood_d_ptr = infected_nborhood_d[OMP_THREAD_NUM].data();
             auto infected_community_asymp_d_ptr = infected_community_asymp_d[OMP_THREAD_NUM].data();
@@ -147,7 +150,8 @@ void InteractionModHomeNborhood<PCType, PTDType, PType>::fastInteractHomeNborhoo
                         Box tbx;
                         auto iv = getParticleCell(ptd, i, plo, dxi, domain);
                         auto tidx = getTileIndex(iv, valid_box, true, bin_size, tbx);
-                        auto community = d_ptr[tidx];
+                        const bool closed = source_groups > 1 && ptd.m_idata[IntIdx::school_closed][i] == 1;
+                        const int community = d_ptr[tidx] + closed * max_communities;
                         auto nborhood_i = community * max_nborhood + nborhood_ptr[i];
                         if (isAsymptomatic(i, ptd, d) || isPresymptomatic(i, ptd, d)) {
                             Gpu::Atomic::AddNoRet(&infected_community_asymp_d_ptr[community], 1);
@@ -165,28 +169,29 @@ void InteractionModHomeNborhood<PCType, PTDType, PType>::fastInteractHomeNborhoo
                         Box tbx;
                         auto iv = getParticleCell(ptd, i, plo, dxi, domain);
                         auto tidx = getTileIndex(iv, valid_box, true, bin_size, tbx);
-                        auto community = d_ptr[tidx];
-                        auto nborhood_i = community * max_nborhood + nborhood_ptr[i];
+                        const int age = ptd.m_idata[IntIdx::age_group][i];
+                        for (int closed = 0; closed < source_groups; ++closed) {
+                            const int community = d_ptr[tidx] + closed * max_communities;
+                            const int nborhood_i = community * max_nborhood + nborhood_ptr[i];
+                            const int hood = infected_nborhood_d_ptr[nborhood_i];
+                            const int hood_asymp = infected_nborhood_asymp_d_ptr[nborhood_i];
+                            // Each source contributes to either the neighborhood or the rest of the community.
+                            const int comm = infected_community_d_ptr[community] - hood;
+                            const int comm_asymp = infected_community_asymp_d_ptr[community] - hood_asymp;
+                            AMREX_ALWAYS_ASSERT(comm >= 0 && comm_asymp >= 0);
 
-                        int num_infected_nborhood = infected_nborhood_d_ptr[nborhood_i];
-                        int num_infected_nborhood_asymp = infected_nborhood_asymp_d_ptr[nborhood_i];
+                            const Real xmit_comm = closed ? lparm->xmit_comm_SC[age] : lparm->xmit_comm[age];
+                            const Real comm_prob = 1.0_prt - infect * xmit_comm * scale;
+                            const Real comm_prob_asymp = 1.0_prt - lparm->asymp_relative_inf * infect * xmit_comm * scale;
+                            prob_ptr[i] *= static_cast<ParticleReal>(std::pow(comm_prob, comm));
+                            prob_ptr[i] *= static_cast<ParticleReal>(std::pow(comm_prob_asymp, comm_asymp));
 
-                        int num_infected_community = infected_community_d_ptr[community] - num_infected_nborhood;
-                        int num_infected_community_asymp =
-                                infected_community_asymp_d_ptr[community] - num_infected_nborhood_asymp;
-
-                        AMREX_ALWAYS_ASSERT(num_infected_community >= 0);
-                        Real comm_prob = 1.0_prt - infect * lparm->xmit_comm[ptd.m_idata[IntIdx::age_group][i]] * scale;
-                        Real comm_prob_asymp = 1.0_prt - lparm->asymp_relative_inf * infect *
-                                                                 lparm->xmit_comm[ptd.m_idata[IntIdx::age_group][i]] * scale;
-                        prob_ptr[i] *= static_cast<ParticleReal>(std::pow(comm_prob, num_infected_community));
-                        prob_ptr[i] *= static_cast<ParticleReal>(std::pow(comm_prob_asymp, num_infected_community_asymp));
-
-                        Real nborhood_prob = 1.0_prt - infect * lparm->xmit_hood[ptd.m_idata[IntIdx::age_group][i]] * scale;
-                        Real nborhood_prob_asymp = 1.0_prt - lparm->asymp_relative_inf * infect *
-                                                                     lparm->xmit_hood[ptd.m_idata[IntIdx::age_group][i]] * scale;
-                        prob_ptr[i] *= static_cast<ParticleReal>(std::pow(nborhood_prob, num_infected_nborhood));
-                        prob_ptr[i] *= static_cast<ParticleReal>(std::pow(nborhood_prob_asymp, num_infected_nborhood_asymp));
+                            const Real xmit_hood = closed ? lparm->xmit_hood_SC[age] : lparm->xmit_hood[age];
+                            const Real hood_prob = 1.0_prt - infect * xmit_hood * scale;
+                            const Real hood_prob_asymp = 1.0_prt - lparm->asymp_relative_inf * infect * xmit_hood * scale;
+                            prob_ptr[i] *= static_cast<ParticleReal>(std::pow(hood_prob, hood));
+                            prob_ptr[i] *= static_cast<ParticleReal>(std::pow(hood_prob_asymp, hood_asymp));
+                        }
                     }
                 });
                 Gpu::synchronize();

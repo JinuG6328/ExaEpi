@@ -80,6 +80,9 @@ class AgentContainer : public amrex::ParticleContainer<0, 0, RealIdx::nattribs, 
 
     void schoolClosureStop();
 
+    bool schoolsClosed () const { return m_schools_closed; }
+    void restoreSchoolClosureState();
+
     void generateCellData(amrex::MultiFab& mf, const int ncomp) const;
 
     std::array<amrex::Long, OutputStatus::nattribs> getTotals(const int);
@@ -139,6 +142,7 @@ class AgentContainer : public amrex::ParticleContainer<0, 0, RealIdx::nattribs, 
     ActiveWeather* awd;
 
   protected:
+    bool m_schools_closed = false; ///< Allocate extra source groups only during closure.
     amrex::Real m_shelter_compliance = 0.95_rt; /*!< Shelter-in-place compliance rate */
 
     std::vector<DiseaseParm*> m_h_parm;         /*!< Disease parameters */

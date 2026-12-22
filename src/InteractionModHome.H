@@ -94,6 +94,9 @@ template <typename PCType, typename PTDType, typename PType>
 void InteractionModHome<PCType, PTDType, PType>::fastInteractHome (PCType& agents) {
     BL_PROFILE(__func__);
     int n_disease = agents.numDiseases();
+    // A closed school changes rates for its infectious members only. Reuse the
+    // same tallies for each source group, preserving the two usual passes on open days.
+    const int source_groups = agents.schoolsClosed() ? 4 : 2;
 
     HomeCandidate<PTDType> isHomeCandidate;
 
@@ -161,8 +164,9 @@ void InteractionModHome<PCType, PTDType, PType>::fastInteractHome (PCType& agent
             auto infected_nc_asymp_d_ptr = infected_nc_asymp_d[OMP_THREAD_NUM].data();
 
             for (int d = 0; d < n_disease; d++) {
-                // calculate separately for infected children and infected adults, since they have different transmission rates
-                for (auto adults : {true, false}) {
+                for (int group = 0; group < source_groups; ++group) {
+                    const bool adults = group % 2 == 0;
+                    const bool closed = group >= 2;
                     {
                         BL_PROFILE("fastInteractHome::fill_device_vectors");
                         devMemset(infected_family_d_ptr, 0, infected_family_d[OMP_THREAD_NUM].size() * sizeof(int));
@@ -182,7 +186,8 @@ void InteractionModHome<PCType, PTDType, PType>::fastInteractHome (PCType& agent
                     // loop to count infectious agents in each group
                     auto d_ptr = getCommunityIndex.comm_to_local_index_d.data();
                     ParallelFor(np, [=] AMREX_GPU_DEVICE (int i) noexcept {
-                        if (isInfectious(i, ptd, d) && isHomeCandidate(i, ptd) && (isAnAdult(i, ptd) == adults)) {
+                        if (isInfectious(i, ptd, d) && isHomeCandidate(i, ptd) && (isAnAdult(i, ptd) == adults) &&
+                            ((ptd.m_idata[IntIdx::school_closed][i] != 0) == closed)) {
                             Box tbx;
                             auto iv = getParticleCell(ptd, i, plo, dxi, domain);
                             auto tidx = getTileIndex(iv, valid_box, true, bin_size, tbx);
@@ -218,14 +223,15 @@ void InteractionModHome<PCType, PTDType, PType>::fastInteractHome (PCType& agent
                     // the family
                     ParallelFor(np, [=] AMREX_GPU_DEVICE (int i) noexcept {
                         if (isSusceptible(i, ptd, d) && isHomeCandidate(i, ptd)) {
-                            Real xmit_family_prob = 0;
-                            Real xmit_nc_prob = 0;
+                            const int age = ptd.m_idata[IntIdx::age_group][i];
+                            Real xmit_family_prob;
+                            Real xmit_nc_prob;
                             if (adults) {
-                                xmit_family_prob = lparm->xmit_hh_adult[ptd.m_idata[IntIdx::age_group][i]];
-                                xmit_nc_prob = lparm->xmit_nc_adult[ptd.m_idata[IntIdx::age_group][i]];
+                                xmit_family_prob = closed ? lparm->xmit_hh_adult_SC[age] : lparm->xmit_hh_adult[age];
+                                xmit_nc_prob = closed ? lparm->xmit_nc_adult_SC[age] : lparm->xmit_nc_adult[age];
                             } else {
-                                xmit_family_prob = lparm->xmit_hh_child[ptd.m_idata[IntIdx::age_group][i]];
-                                xmit_nc_prob = lparm->xmit_nc_child[ptd.m_idata[IntIdx::age_group][i]];
+                                xmit_family_prob = closed ? lparm->xmit_hh_child_SC[age] : lparm->xmit_hh_child[age];
+                                xmit_nc_prob = closed ? lparm->xmit_nc_child_SC[age] : lparm->xmit_nc_child[age];
                             }
                             Box tbx;
                             auto iv = getParticleCell(ptd, i, plo, dxi, domain);
