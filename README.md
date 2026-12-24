@@ -1,3 +1,19 @@
+# ExaEpi
+
+## Fixes in this fork
+
+| Area | What went wrong | What changed |
+| --- | --- | --- |
+| [School closures](https://github.com/JinuG6328/ExaEpi/commit/a929f0113096d53730586b3fb75695851a107be3) | `FAST_INTERACTIONS` kept using regular household, neighborhood, and community contact rates during closures. | The fast path now applies closure rates when the infectious student or educator belongs to a closed school. |
+| [Closure settings](https://github.com/JinuG6328/ExaEpi/commit/2b159ba77dffc7e20b0231c984dfb4726502aa4e) | Initialization overwrote user settings with defaults. | The model now honors `disease.child_compliance` and `disease.child_hh_closure`. |
+| [Census workgroups](https://github.com/JinuG6328/ExaEpi/commit/8a4d13b2e29ddf9896ea76b45451159996d2e99e) | Overlapping IDs could put educators and other workers in the same workgroup. | Census initialization now reserves IDs 1–5 for educators and assigns other workers IDs starting at 6. |
+
+**Regenerate older Census checkpoints** to use the new workgroups. Restarting from a checkpoint restores the original assignments.
+
+[Regression tests](tests/regression)
+
+---
+
 This is a demo for an Agent-based epidemiology code built using the AMReX framework.
 
 For more information about AMReX:
