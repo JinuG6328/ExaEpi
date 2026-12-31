@@ -226,7 +226,7 @@ void runAgent () {
     MultiFab mask_behavior(ba, dm, 1, 0);
     mask_behavior.setVal(1);
 
-    AgentContainer pc(geom, dm, ba, params.num_diseases, params.disease_names, params.fast, params.ic_type);
+    AgentContainer pc(geom, dm, ba, params.num_diseases, params.disease_names, params.fast, params.ic_type, params.daily_control);
     bool stable_redistribute = !params.fast;
     pc.setStableRedistribute(stable_redistribute);
     pc.setTileSize(censusData.unit_mf.mfiter_tile_size);
@@ -552,21 +552,19 @@ void runAgent () {
 
             const int closure_start = params.school_closure_start;
             if (params.daily_control) {
-                // Resolve the input window anew after any one-day override, including a checkpoint restart.
-                const bool scheduled =
-                        closure_start > 0 && i >= closure_start && i - closure_start < params.school_closure_length;
-                const bool closed = policy.school_closed.value_or(scheduled);
-                if (closed != pc.schoolsClosed()) { pc.setSchoolClosed(closed); }
+                if (policy.school_closed != pc.schoolsClosed()) { pc.setSchoolClosed(policy.school_closed); }
             } else if (closure_start > 0) {
                 if (closure_start == i) { pc.schoolClosureStart(); }
                 if (closure_start + params.school_closure_length == i) { pc.schoolClosureStop(); }
             }
 
-            const bool scheduled_travel = params.random_travel_int > 0 && i % params.random_travel_int == 0;
+            const int interval = policy.random_travel_int.value_or(params.random_travel_int);
+            const bool scheduled_travel = interval > 0 && i % interval == 0;
             const bool travel_today = policy.travel_prob ? *policy.travel_prob > 0 : scheduled_travel;
             if (travel_today) {
                 const int communities = params.ic_type == ICType::Census ? censusData.demo.Ncommunity : 0;
-                pc.moveRandomTravel(policy.travel_prob.value_or(params.random_travel_prob), communities);
+                const Real probability = policy.random_travel_prob.value_or(params.random_travel_prob);
+                pc.moveRandomTravel(policy.travel_prob.value_or(probability), communities);
             }
 
             if ((params.air_travel_int > 0) && (i % params.air_travel_int == 0)) {

@@ -68,12 +68,12 @@ struct DiseaseParm {
     Real xmit_school_c2a[SchoolType::total] = {Real(0), Real(0.001), Real(0.01), Real(0.013), Real(0.043), Real(0.025)};
 
     /*! Probabilities when school is closed */
-    Real xmit_comm_SC[AgeGroups::total];
-    Real xmit_hood_SC[AgeGroups::total];
-    Real xmit_hh_adult_SC[AgeGroups::total];
-    Real xmit_hh_child_SC[AgeGroups::total];
-    Real xmit_nc_adult_SC[AgeGroups::total];
-    Real xmit_nc_child_SC[AgeGroups::total];
+    Real xmit_comm_SC[AgeGroups::total]{};
+    Real xmit_hood_SC[AgeGroups::total]{};
+    Real xmit_hh_adult_SC[AgeGroups::total]{};
+    Real xmit_hh_child_SC[AgeGroups::total]{};
+    Real xmit_nc_adult_SC[AgeGroups::total]{};
+    Real xmit_nc_child_SC[AgeGroups::total]{};
 
     /*! probability for transmission within a workgroup, independent of age group currently */
     Real xmit_work = Real(0.0575);

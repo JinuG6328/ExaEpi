@@ -43,7 +43,7 @@ class AgentContainer : public amrex::ParticleContainer<0, 0, RealIdx::nattribs, 
   public:
     AgentContainer(const amrex::Geometry& a_geom, const amrex::DistributionMapping& a_dmap, const amrex::BoxArray& a_ba,
                    const int& a_num_diseases, const std::vector<std::string>& a_disease_names, const bool fast,
-                   const short a_ic_type);
+                   const short a_ic_type, bool daily_control = false);
 
     void morningCommute(amrex::MultiFab&);
 
@@ -153,7 +153,7 @@ class AgentContainer : public amrex::ParticleContainer<0, 0, RealIdx::nattribs, 
 
     struct DailyBaseline {
         DiseaseParm disease;
-        amrex::GpuArray<amrex::Real, AgeGroups::total> withdrawal;
+        amrex::GpuArray<amrex::Real, AgeGroups::total> withdrawal[3];
     };
     std::optional<DailyBaseline> m_daily_baseline;
 

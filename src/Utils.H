@@ -7,6 +7,7 @@
 
 #include <AMReX_Geometry.H>
 #include <AMReX_IntVect.H>
+#include <array>
 #include <optional>
 #include <vector>
 
@@ -107,7 +108,17 @@ struct DailyPolicy {
     amrex::Real school_scale = 1;
     std::optional<amrex::Real> isolation_day_0;
     std::optional<amrex::Real> travel_prob;
-    std::optional<bool> school_closed;
+    bool school_closed = false; ///< Resolved from the closure window or an explicit one-day override.
+
+    // Native inputs, in the same units and order as in the inputs file.
+    using Rates = std::array<amrex::Real, 6>;
+    std::optional<amrex::Real> xmit_work;
+    std::optional<Rates> xmit_comm, xmit_hood;
+    std::optional<Rates> xmit_hh_adult, xmit_hh_child, xmit_nc_adult, xmit_nc_child;
+    std::optional<Rates> xmit_school, xmit_school_a2c, xmit_school_c2a;
+    std::array<std::optional<Rates>, 3> withdrawal;
+    std::optional<int> random_travel_int;
+    std::optional<amrex::Real> random_travel_prob, child_compliance, child_hh_closure;
 };
 
 /*! \brief Namespace with utility functions */

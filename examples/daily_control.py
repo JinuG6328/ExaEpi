@@ -11,7 +11,19 @@ import sys
 NUMERIC_FIELDS = {
     "work_scale", "community_scale", "neighborhood_scale", "school_scale",
     "isolation_day_0", "travel_prob", "travel_scale",
+    "disease.xmit_work", "disease.child_compliance", "agent.random_travel_prob",
 }
+VECTOR_FIELDS = {
+    "disease.xmit_comm", "disease.xmit_hood", "disease.xmit_hh_adult", "disease.xmit_hh_child",
+    "disease.xmit_nc_adult", "disease.xmit_nc_child", "disease.xmit_school",
+    "disease.xmit_school_a2c", "disease.xmit_school_c2a",
+    "agent.symptomatic_withdraw_compliance_day_0", "agent.symptomatic_withdraw_compliance_day_1",
+    "agent.symptomatic_withdraw_compliance_day_2",
+}
+
+
+def _probability(value):
+    return type(value) in (int, float) and 0 <= value <= 1
 
 
 def command(day, action, seed):
@@ -22,8 +34,13 @@ def command(day, action, seed):
     preset = fields.get("preset", "N")
     if preset not in ("N", "C", "W", "I"):
         raise ValueError(f"Unknown preset on day {day}: {preset!r}")
-    if "travel_prob" in fields and "travel_scale" in fields:
-        raise ValueError(f"Specify only one travel control on day {day}")
+    if "isolation_day_0" in fields and "agent.symptomatic_withdraw_compliance_day_0" in fields:
+        raise ValueError(f"Choose either isolation_day_0 or agent.symptomatic_withdraw_compliance_day_0 on day {day}")
+    travel = fields.keys() & {"travel_prob", "travel_scale"}
+    if len(travel) > 1 or (travel and ("agent.random_travel_int" in fields or "agent.random_travel_prob" in fields)):
+        raise ValueError(f"Choose travel_prob, travel_scale or agent.random_travel_* on day {day}")
+    if "school_closed" in fields and ("agent.school_closure_start" in fields or "agent.school_closure_length" in fields):
+        raise ValueError(f"Choose either school_closed or agent.school_closure_* on day {day}")
     parts = [str(day), preset, str(seed)]
     for key, value in fields.items():
         if key == "preset":
@@ -33,8 +50,21 @@ def command(day, action, seed):
                 raise ValueError(f"school_closed must be a boolean on day {day}")
             value = int(value)
         elif key in NUMERIC_FIELDS:
-            if type(value) not in (int, float) or not 0 <= value <= 1:
+            if not _probability(value):
                 raise ValueError(f"{key} must be a number in [0, 1] on day {day}")
+        elif key in VECTOR_FIELDS:
+            if not isinstance(value, (tuple, list)) or len(value) != 6 or not all(map(_probability, value)):
+                raise ValueError(f"{key} requires six numbers in [0, 1] on day {day}")
+            value = ",".join(map(str, value))
+        elif key in ("agent.random_travel_int", "agent.school_closure_start"):
+            if type(value) is not int or not (value == -1 or 1 <= value < 2**31):
+                raise ValueError(f"{key} must be -1 or a positive 32-bit integer on day {day}")
+        elif key == "agent.school_closure_length":
+            if type(value) is not int or not 0 <= value < 2**31:
+                raise ValueError(f"{key} must be a nonnegative 32-bit integer on day {day}")
+        elif key == "disease.child_hh_closure":
+            if type(value) not in (int, float) or not 0 <= value <= sys.float_info.max:
+                raise ValueError(f"{key} must be a finite nonnegative multiplier on day {day}")
         else:
             raise ValueError(f"Unknown control on day {day}: {key!r}")
         parts.append(f"{key}={value}")

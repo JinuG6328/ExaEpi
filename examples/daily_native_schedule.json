@@ -1,0 +1,39 @@
+[
+  "N",
+  {
+    "preset": "C",
+    "disease.xmit_work": 0.04,
+    "work_scale": 0.5,
+    "disease.xmit_comm": [0.00002, 0.00006, 0.0001, 0.0001, 0.0001, 0.0002],
+    "disease.xmit_hood": [0.00008, 0.0002, 0.0005, 0.0005, 0.0005, 0.0008]
+  },
+  {
+    "disease.xmit_hh_adult": [0.25, 0.25, 0.35, 0.35, 0.35, 0.35],
+    "disease.xmit_hh_child": [0.50, 0.50, 0.25, 0.25, 0.25, 0.25],
+    "disease.xmit_nc_adult": [0.10, 0.10, 0.15, 0.15, 0.15, 0.15],
+    "disease.xmit_nc_child": [0.20, 0.20, 0.10, 0.10, 0.10, 0.10],
+    "agent.random_travel_int": 2,
+    "agent.random_travel_prob": 0.0001
+  },
+  {
+    "disease.xmit_school": [0, 0.0002, 0.002, 0.0025, 0.008, 0.01],
+    "disease.xmit_school_a2c": [0, 0.001, 0.01, 0.013, 0.04, 0.025],
+    "disease.xmit_school_c2a": [0, 0.001, 0.01, 0.013, 0.04, 0.025],
+    "agent.symptomatic_withdraw_compliance_day_0": [0.8, 0.8, 0.6, 0.6, 0.6, 0.7],
+    "agent.symptomatic_withdraw_compliance_day_1": [0.9, 0.9, 0.7, 0.7, 0.7, 0.8],
+    "agent.symptomatic_withdraw_compliance_day_2": [1, 1, 0.8, 0.8, 0.8, 0.9]
+  },
+  {
+    "agent.school_closure_start": 4,
+    "agent.school_closure_length": 2,
+    "disease.child_compliance": 0.75,
+    "disease.child_hh_closure": 1.5
+  },
+  {
+    "agent.school_closure_start": 4,
+    "agent.school_closure_length": 2,
+    "disease.child_compliance": 0.6,
+    "disease.child_hh_closure": 1.25
+  },
+  "N"
+]

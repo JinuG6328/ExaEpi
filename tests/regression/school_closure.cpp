@@ -4,7 +4,9 @@
 #include <AMReX_ParmParse.H>
 #include <array>
 #include <cmath>
+#include <iostream>
 #include <iterator>
+#include <sstream>
 
 #if defined(AMREX_USE_GPU) || !defined(FAST_INTERACTIONS)
 #error "This test requires a CPU build with FAST_INTERACTIONS"
@@ -158,6 +160,57 @@ void runTest () {
     Print() << "PASS: fast school-closure interactions, parameter overrides and flag restoration\n";
 }
 
+// Check even the age and school slots with no sampled contacts in the end-to-end test.
+void testDailyRates () {
+    using namespace amrex;
+    ParmParse("disease_daily").add("p_trans", Real(0.5));
+    const auto geom = getGeometry(1);
+    const BoxArray ba(geom.Domain());
+    const DistributionMapping dm(ba);
+    AgentContainer agents(geom, dm, ba, 1, {"daily"}, false, ExaEpi::ICType::Census, true);
+    auto values = [&](const DiseaseParm& p, int i) {
+        return std::array{p.xmit_work, p.xmit_comm[i], p.xmit_hood[i], p.xmit_hh_adult[i], p.xmit_hh_child[i],
+                          p.xmit_nc_adult[i], p.xmit_nc_child[i], p.xmit_school[i], p.xmit_school_a2c[i], p.xmit_school_c2a[i],
+                          p.xmit_comm_SC[i], p.xmit_hood_SC[i], p.xmit_hh_adult_SC[i], p.xmit_hh_child_SC[i],
+                          p.xmit_nc_adult_SC[i], p.xmit_nc_child_SC[i], agents.m_symptomatic_withdraw_compliance_day_0[i],
+                          agents.m_symptomatic_withdraw_compliance_day_1[i], agents.m_symptomatic_withdraw_compliance_day_2[i]};
+    };
+    const auto* host = agents.getDiseaseParameters_h(0);
+    std::array<decltype(values(*host, 0)), 6> baseline;
+    for (int i = 0; i < 6; ++i) { baseline[i] = values(*host, i); }
+
+    // Use exactly representable inputs. The age-specific onset values override preset I.
+    std::stringstream commands;
+    commands << "0 I 0 disease.xmit_work=0.125 disease.child_compliance=0.75 disease.child_hh_closure=1.5";
+    int field = 0;
+    for (auto key : {"disease.xmit_comm", "disease.xmit_hood", "disease.xmit_hh_adult", "disease.xmit_hh_child",
+                     "disease.xmit_nc_adult", "disease.xmit_nc_child", "disease.xmit_school", "disease.xmit_school_a2c",
+                     "disease.xmit_school_c2a", "agent.symptomatic_withdraw_compliance_day_0",
+                     "agent.symptomatic_withdraw_compliance_day_1", "agent.symptomatic_withdraw_compliance_day_2"}) {
+        commands << ' ' << key;
+        ++field;
+        for (int i = 0; i < 6; ++i) { commands << (i ? ',' : '=') << Real(field + i) / 32; }
+    }
+    commands << "\n1 N 0\n";
+    auto* input = std::cin.rdbuf(commands.rdbuf());
+    for (int day = 0; day < 2; ++day) {
+        agents.applyDailyPolicy(ExaEpi::Utils::readDailyPolicy(day, {}));
+        for (int i = 0; i < 6; ++i) {
+            const auto rate = [i](int k) { return Real(k + i) / 64; }; // p_trans = 0.5
+            const Real outside = i < AgeGroups::a18to29 ? 0.25_rt : 1.0_rt;
+            const Real home = i < AgeGroups::a18to29 ? 1.5_rt : 1.0_rt;
+            const std::array changed{0.0625_rt, rate(1), rate(2), rate(3), rate(4), rate(5), rate(6), rate(7), rate(8), rate(9),
+                                     rate(1) * outside, rate(2) * outside, rate(3) * home, rate(4) * 1.5_rt, rate(5) * outside,
+                                     rate(6) * 0.25_rt, 2 * rate(10), 2 * rate(11), 2 * rate(12)};
+            const auto& expected = day == 0 ? changed : baseline[i];
+            AMREX_ALWAYS_ASSERT(values(*host, i) == expected);
+            AMREX_ALWAYS_ASSERT(values(*agents.getDiseaseParameters_d(0), i) == expected);
+        }
+    }
+    std::cin.rdbuf(input);
+    Print() << "PASS: daily age, school, closure and withdrawal rates and baseline restoration\n";
+}
+
 void testRandomTravel () {
     using namespace amrex;
     constexpr int communities = 4, count = 128;
@@ -210,6 +263,7 @@ void testRandomTravel () {
 int main (int argc, char** argv) {
     amrex::Initialize(argc, argv);
     runTest();
+    testDailyRates();
     testRandomTravel();
     amrex::Finalize();
     return 0;

@@ -18,6 +18,7 @@
 #include <charconv>
 #include <cmath>
 #include <iostream>
+#include <limits>
 #include <set>
 #include <sstream>
 #include <string>
@@ -110,6 +111,40 @@ void ExaEpi::Utils::getTestParams (TestParams& params, /*!< Test parameters */
     }
 }
 
+namespace {
+Real readRate (const std::string& value, const std::string& field, bool multiplier = false) {
+    std::istringstream input(value);
+    double number = 0;
+    if (!(input >> number) || !input.eof() || !std::isfinite(number) || number < 0 ||
+        number > (multiplier ? std::numeric_limits<Real>::max() : 1.0)) {
+        amrex::Abort(field + (multiplier ? " must be a finite nonnegative multiplier" : " must be in [0,1]"));
+    }
+    return static_cast<Real>(number);
+}
+
+DailyPolicy::Rates readRates (const std::string& value, const std::string& field) {
+    DailyPolicy::Rates rates;
+    std::istringstream input(value);
+    std::string item;
+    for (auto& rate : rates) {
+        if (!std::getline(input, item, ',')) { amrex::Abort(field + " requires six comma-separated values"); }
+        rate = readRate(item, field);
+    }
+    if (!input.eof()) { amrex::Abort(field + " requires six comma-separated values"); }
+    return rates;
+}
+
+int readScheduleInt (const std::string& value, const std::string& field, bool length = false) {
+    int number = 0;
+    const auto end = value.data() + value.size();
+    const auto result = std::from_chars(value.data(), end, number);
+    if (result.ec != std::errc{} || result.ptr != end || (length ? number < 0 : (number != -1 && number < 1))) {
+        amrex::Abort(field + (length ? " must be a nonnegative integer" : " must be -1 or a positive integer"));
+    }
+    return number;
+}
+} // namespace
+
 DailyPolicy ExaEpi::Utils::readDailyPolicy (int day, const TestParams& params) {
     std::cout << "READY " << day << std::endl;
     std::string line;
@@ -138,46 +173,92 @@ DailyPolicy ExaEpi::Utils::readDailyPolicy (int day, const TestParams& params) {
         amrex::Abort(error + "unknown preset " + preset);
     }
 
+    int closure_start = params.school_closure_start;
+    int closure_length = params.school_closure_length;
     std::set<std::string> seen;
     for (std::string field; command >> field;) {
         const auto eq = field.find('=');
         if (eq == std::string::npos) { amrex::Abort(error + "expected key=value, got " + field); }
         const auto key = field.substr(0, eq);
         const auto value = field.substr(eq + 1);
-        if (!seen.insert(key == "travel_scale" ? "travel_prob" : key).second) {
-            amrex::Abort(error + "duplicate control " + key);
-        }
+        if (!seen.insert(key).second) { amrex::Abort(error + "duplicate control " + key); }
+        const std::string context = error + key;
         if (key == "school_closed") {
             if (value != "0" && value != "1") { amrex::Abort(error + "school_closed must be 0 or 1"); }
             policy.school_closed = value == "1";
-            continue;
-        }
-        std::istringstream input(value);
-        double number = 0;
-        if (!(input >> number) || !input.eof() || !std::isfinite(number) || number < 0 || number > 1) {
-            amrex::Abort(error + "expected a number in [0,1] for " + key);
-        }
-        const auto v = static_cast<Real>(number);
-        if (key == "work_scale") {
-            policy.work_scale = v;
+        } else if (key == "work_scale") {
+            policy.work_scale = readRate(value, context);
         } else if (key == "community_scale") {
-            policy.community_scale = v;
+            policy.community_scale = readRate(value, context);
         } else if (key == "neighborhood_scale") {
-            policy.neighborhood_scale = v;
+            policy.neighborhood_scale = readRate(value, context);
         } else if (key == "school_scale") {
-            policy.school_scale = v;
+            policy.school_scale = readRate(value, context);
         } else if (key == "isolation_day_0") {
-            policy.isolation_day_0 = v;
+            policy.isolation_day_0 = readRate(value, context);
         } else if (key == "travel_prob") {
-            policy.travel_prob = v;
+            policy.travel_prob = readRate(value, context);
         } else if (key == "travel_scale") {
             if (!(params.random_travel_prob >= 0 && params.random_travel_prob <= 1)) {
                 amrex::Abort(error + "travel_scale requires agent.random_travel_prob in [0,1]");
             }
-            policy.travel_prob = v * params.random_travel_prob;
+            policy.travel_prob = readRate(value, context) * params.random_travel_prob;
+        } else if (key == "disease.xmit_work") {
+            policy.xmit_work = readRate(value, context);
+        } else if (key == "disease.xmit_comm") {
+            policy.xmit_comm = readRates(value, context);
+        } else if (key == "disease.xmit_hood") {
+            policy.xmit_hood = readRates(value, context);
+        } else if (key == "disease.xmit_hh_adult") {
+            policy.xmit_hh_adult = readRates(value, context);
+        } else if (key == "disease.xmit_hh_child") {
+            policy.xmit_hh_child = readRates(value, context);
+        } else if (key == "disease.xmit_nc_adult") {
+            policy.xmit_nc_adult = readRates(value, context);
+        } else if (key == "disease.xmit_nc_child") {
+            policy.xmit_nc_child = readRates(value, context);
+        } else if (key == "disease.xmit_school") {
+            policy.xmit_school = readRates(value, context);
+        } else if (key == "disease.xmit_school_a2c") {
+            policy.xmit_school_a2c = readRates(value, context);
+        } else if (key == "disease.xmit_school_c2a") {
+            policy.xmit_school_c2a = readRates(value, context);
+        } else if (key == "agent.symptomatic_withdraw_compliance_day_0") {
+            policy.withdrawal[0] = readRates(value, context);
+        } else if (key == "agent.symptomatic_withdraw_compliance_day_1") {
+            policy.withdrawal[1] = readRates(value, context);
+        } else if (key == "agent.symptomatic_withdraw_compliance_day_2") {
+            policy.withdrawal[2] = readRates(value, context);
+        } else if (key == "agent.random_travel_int") {
+            policy.random_travel_int = readScheduleInt(value, context);
+        } else if (key == "agent.random_travel_prob") {
+            policy.random_travel_prob = readRate(value, context);
+        } else if (key == "agent.school_closure_start") {
+            closure_start = readScheduleInt(value, context);
+        } else if (key == "agent.school_closure_length") {
+            closure_length = readScheduleInt(value, context, true);
+        } else if (key == "disease.child_compliance") {
+            policy.child_compliance = readRate(value, context);
+        } else if (key == "disease.child_hh_closure") {
+            policy.child_hh_closure = readRate(value, context, true);
         } else {
             amrex::Abort(error + "unknown control " + key);
         }
+    }
+    if (seen.count("isolation_day_0") && policy.withdrawal[0]) {
+        amrex::Abort(error + "choose either isolation_day_0 or agent.symptomatic_withdraw_compliance_day_0");
+    }
+    if ((seen.count("travel_prob") && seen.count("travel_scale")) ||
+        (policy.travel_prob && (policy.random_travel_int || policy.random_travel_prob))) {
+        amrex::Abort(error + "choose travel_prob, travel_scale or agent.random_travel_*");
+    }
+    if (seen.count("school_closed")) {
+        if (seen.count("agent.school_closure_start") || seen.count("agent.school_closure_length")) {
+            amrex::Abort(error + "choose either school_closed or agent.school_closure_*");
+        }
+    } else {
+        // Evaluate the absolute window anew even after a one-day override or a checkpoint restart.
+        policy.school_closed = closure_start > 0 && day >= closure_start && day - closure_start < closure_length;
     }
     if (seed != 0) { amrex::ResetRandomSeed(seed, seed); }
     return policy;

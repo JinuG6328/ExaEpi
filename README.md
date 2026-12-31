@@ -74,16 +74,19 @@ mpirun -np 1 ./agent ../../examples/inputs.ca agent.restart=chk00000
 
 ## Daily policy control
 
-Set `agent.daily_control=1` to adjust seven controls independently before each
-simulated day. You can mix presets and custom actions in a [JSON schedule](examples/daily_schedule.json)
-or choose each action from Python as observations arrive. One `agent` process
-keeps the population in memory. Checkpoints still follow `agent.check_int`.
+Set `agent.daily_control=1` to combine seven high-level controls, 19
+[native inputs](#set-native-inputs-by-day) and the `N/C/W/I` presets each day.
+Supply a [JSON schedule](examples/daily_schedule.json) or choose each action
+from Python as observations arrive. One `agent` process keeps the population
+in memory. Checkpoints still follow `agent.check_int`.
 With the default `agent.daily_control=0`, existing runs read no policy commands.
 
 Use a single CPU process with one Census disease, `agent.fast=0`, weather
-and air travel disabled. OpenMP threads are supported. Keep the thread count
-fixed when comparing runs. The [Python driver](examples/daily_control.py)
-uses only the Python 3 standard library.
+and air travel disabled. The [Python driver](examples/daily_control.py) uses
+only the Python 3 standard library. OpenMP is supported. For reproducible
+comparisons use `OMP_NUM_THREADS=1`, or restart both runs from the same
+checkpoint with the same seed and thread count. With multiple threads,
+initial population assignments can vary even with the same seed.
 
 ### Run a seven-day schedule
 
@@ -102,11 +105,13 @@ python3 ../../examples/daily_control.py ../../build/bin/agent ../../examples/inp
 The driver enables daily control, sets `agent.nsteps` to the schedule length
 and writes diagnostics to `output.dat`. The JSON file contains one entry per day
 starting at day 0. Replace `@../../examples/daily_schedule.json` with
-`CNWINCN` to run the original seven-day preset sequence.
+`CNWINCN` to run the original seven-day preset sequence. To try all 19 native
+inputs across seven days, use `@../../examples/daily_native_schedule.json`
+in a fresh run directory.
 
 ### Combine controls
 
-Use a dictionary for any subset of the seven controls. The four transmission
+Use a dictionary for any subset of these controls. The four transmission
 scales range from 0 to 1. A scale of `0.7` retains 70% of the configured rate.
 
 | Control | Example | Effect for that day |
@@ -161,6 +166,63 @@ Each day starts from the rates in the input file and command-line overrides.
 For example, `CCN` applies 25% of baseline on both days 0 and 1 and restores
 baseline on day 2. Earlier infections and withdrawals remain in the population.
 
+### Set native inputs by day
+
+Use the same keys as in an ExaEpi input file inside a JSON action or Python
+dictionary. The [seven-day example](examples/daily_native_schedule.json)
+uses every key below. Each entry overrides only that day, including when
+you specify an interval or a closure window.
+
+| Input | Value | Meaning |
+| --- | --- | --- |
+| `disease.xmit_work` | One rate | Workplace contacts |
+| `disease.xmit_comm`, `disease.xmit_hood` | Six rates each, by age | Community and neighborhood contacts |
+| `disease.xmit_hh_adult`, `disease.xmit_hh_child` | Six rates each, by age | Household contacts with an adult or child source |
+| `disease.xmit_nc_adult`, `disease.xmit_nc_child` | Six rates each, by age | Neighborhood cluster contacts with an adult or child source |
+| `disease.xmit_school`, `disease.xmit_school_a2c`, `disease.xmit_school_c2a` | Six rates each, by school type | Child to child, adult to child and child to adult, respectively |
+| `agent.symptomatic_withdraw_compliance_day_0`, `agent.symptomatic_withdraw_compliance_day_1`, `agent.symptomatic_withdraw_compliance_day_2` | Six probabilities each, by age | Withdrawal at symptom onset, one day later and two days later, respectively |
+| `agent.random_travel_int` | Positive integer or `-1` | Allow travel on multiples of the interval, including day 0. Use `-1` to disable it. |
+| `agent.random_travel_prob` | One probability | Chance of a trip on a scheduled travel day. An omitted interval inherits the input setting, which defaults to disabled. |
+| `agent.school_closure_start` | Positive integer or `-1` | First closed day. Use `-1` to disable the window or `school_closed: true` to close on day 0. |
+| `agent.school_closure_length` | Nonnegative integer | Number of closed days starting at the specified day. Zero leaves schools open. |
+| `disease.child_compliance` | Fraction in [0, 1] | Reduction in affected outside contacts during closure |
+| `disease.child_hh_closure` | Finite multiplier ≥ 0 | Multiply affected household rates during closure. The resulting probabilities must stay at or below 1. |
+
+Each rate and probability must be in [0, 1]. Use JSON arrays or Python lists
+or tuples of exactly six numbers. Age order is 0–4, 5–17, 18–29, 30–49,
+50–64, 65+. Transmission arrays use the receiving agent's age. School order
+is none, college, high, middle, elementary, daycare. Include all six slots
+even when a type is absent. Daycare uses the last `disease.xmit_school` entry.
+
+ExaEpi replaces the raw `disease.xmit_*` rates, applies the configured
+`disease.p_trans` once, computes school-closure rates and then applies the
+scales. For example, `{"disease.xmit_work": 0.04, "work_scale": 0.5}` with
+`disease.p_trans=0.2` gives a workplace rate of 0.004. Preset `C` also
+scales newly supplied community and neighborhood rates.
+
+Use one form per day for each of the following choices.
+
+- Choose `isolation_day_0` or `agent.symptomatic_withdraw_compliance_day_0`.
+  Either overrides preset `I`.
+- Choose `travel_prob`, `travel_scale` or the `agent.random_travel_*` inputs.
+- Choose `school_closed` or the `agent.school_closure_*` inputs. Both forms
+  work with `disease.child_compliance` and `disease.child_hh_closure`.
+
+The travel interval and school window use absolute simulation days, including
+after a restart. For example, the following schedule closes schools on days
+1 and 2 and changes the household multiplier each day. Day 3 returns to the
+input configuration. To keep a window across the whole run, set its start
+and length in the inputs file or on the command line.
+
+```json
+[
+  "N",
+  {"agent.school_closure_start": 1, "agent.school_closure_length": 2, "disease.child_hh_closure": 1.5},
+  {"agent.school_closure_start": 1, "agent.school_closure_length": 2, "disease.child_hh_closure": 1.25},
+  "N"
+]
+```
+
 ### Choose a policy from observations
 
 Start again from the repository root. This example uses the previous day's
@@ -202,12 +264,13 @@ Other controllers can launch `agent <inputs> agent.daily_control=1` directly.
 Read stdout line by line, ignoring ordinary logs. For each `READY <day>`,
 write and flush one line on stdin using `<day> <preset> <seed> [key=value ...]`.
 Use `0` or `1` for `school_closed` on stdin, JSON booleans in files and Python
-booleans in callbacks. For example, the following commands use a preset on
-day 21, combine three fields on day 22 and restore the input settings on day 23.
+booleans in callbacks. Encode arrays on stdin as six comma-separated values
+without spaces. These commands apply a preset on day 21, combine fields
+on day 22 and restore the input settings on day 23.
 
 ```text
 21 C 0
-22 N 0 work_scale=0.5 isolation_day_0=0.9 school_closed=1
+22 N 0 work_scale=0.5 agent.symptomatic_withdraw_compliance_day_0=0.9,0.9,0.7,0.7,0.7,0.8 school_closed=1
 23 N 0
 ```
 
@@ -232,9 +295,10 @@ cell centers and excludes padding cells. Older builds used grid indices as
 physical coordinates. Runs with random travel enabled can therefore differ
 from older builds, including runs using only the input-file travel schedule.
 
-Run these checks from the repository root. They use synthetic data. The
-second command reuses objects from a CPU build with CMake's Unix Makefiles
-generator to check school interactions, travel destinations and return trips.
+Run these checks from the repository root. The first compares diagnostics and
+checkpoint files against ordinary input-file runs on synthetic data. The
+second reuses objects from a CPU build with CMake's Unix Makefiles generator
+to check every age and school slot, closure interactions and travel behavior.
 
 ```sh
 python3 tests/regression/run_daily_control.py build/bin/agent

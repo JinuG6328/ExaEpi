@@ -5,6 +5,9 @@
 #include "AgentContainer.H"
 #include "AgentDefinitions.H"
 
+#include <algorithm>
+#include <iterator>
+
 // repeat macro for repeating identical tokens
 #define REPEAT_0(x)
 #define REPEAT_1(x) x
@@ -87,7 +90,8 @@ AgentContainer::AgentContainer (const amrex::Geometry& a_geom,                  
                                 const int& a_num_diseases,                       /*!< Number of diseases */
                                 const std::vector<std::string>& a_disease_names, /*!< names of the diseases */
                                 const bool fast,                                 /*!< faster but non-deterministic computation*/
-                                const short a_ic_type /*!< type of initialization */)
+                                const short a_ic_type,                           /*!< type of initialization */
+                                const bool daily_control)
     : amrex::ParticleContainer<0, 0, RealIdx::nattribs, IntIdx::nattribs>(a_geom, a_dmap, a_ba),
       m_student_counts(a_ba, a_dmap, SchoolCensusIDType::total - 1, 0) {
     BL_PROFILE("AgentContainer::AgentContainer");
@@ -135,6 +139,13 @@ AgentContainer::AgentContainer (const amrex::Geometry& a_geom,                  
         m_h_parm[d]->readInputs("disease");
         // now read any disease-specific input, if available
         m_h_parm[d]->readInputs(std::string("disease_" + a_disease_names[d]));
+        if (daily_control) {
+            // Keep raw rates so that initialize() applies p_trans exactly once per policy.
+            AMREX_ALWAYS_ASSERT(m_num_diseases == 1);
+            m_daily_baseline = DailyBaseline{*m_h_parm[d],
+                                             {m_symptomatic_withdraw_compliance_day_0, m_symptomatic_withdraw_compliance_day_1,
+                                              m_symptomatic_withdraw_compliance_day_2}};
+        }
         m_h_parm[d]->initialize();
         syncDiseaseParameters(d);
     }
@@ -153,23 +164,52 @@ void AgentContainer::syncDiseaseParameters (int d) {
 #endif
 }
 
-/*! \brief Apply one day's policy relative to the initialized input rates, including school closure rates. */
+/*! \brief Rebuild today's rates from raw inputs before applying preset and custom scales. */
 void AgentContainer::applyDailyPolicy (const ExaEpi::DailyPolicy& policy) {
-    AMREX_ALWAYS_ASSERT(m_num_diseases == 1);
-    auto& disease = *m_h_parm[0];
-    auto& withdrawal = m_symptomatic_withdraw_compliance_day_0;
-    if (!m_daily_baseline) { m_daily_baseline = DailyBaseline{disease, withdrawal}; }
+    AMREX_ALWAYS_ASSERT(m_daily_baseline.has_value());
+    using Rates = ExaEpi::DailyPolicy::Rates;
+    static_assert(Rates{}.size() == AgeGroups::total && Rates{}.size() == SchoolType::total);
+    const auto replace = [] (auto& target, const std::optional<Rates>& values) {
+        if (values) { std::copy(values->begin(), values->end(), std::begin(target)); }
+    };
 
-    // initialize() already applied p_trans. Restore the same rates on every day, even for repeated actions.
+    auto& disease = *m_h_parm[0];
     disease = m_daily_baseline->disease;
-    withdrawal = m_daily_baseline->withdrawal;
+    disease.xmit_work = policy.xmit_work.value_or(disease.xmit_work);
+    replace(disease.xmit_comm, policy.xmit_comm);
+    replace(disease.xmit_hood, policy.xmit_hood);
+    replace(disease.xmit_hh_adult, policy.xmit_hh_adult);
+    replace(disease.xmit_hh_child, policy.xmit_hh_child);
+    replace(disease.xmit_nc_adult, policy.xmit_nc_adult);
+    replace(disease.xmit_nc_child, policy.xmit_nc_child);
+    replace(disease.xmit_school, policy.xmit_school);
+    replace(disease.xmit_school_a2c, policy.xmit_school_a2c);
+    replace(disease.xmit_school_c2a, policy.xmit_school_c2a);
+    disease.child_compliance = policy.child_compliance.value_or(disease.child_compliance);
+    disease.child_HH_closure = policy.child_hh_closure.value_or(disease.child_HH_closure);
+    disease.initialize();
+
+    auto& withdrawal = m_symptomatic_withdraw_compliance_day_0;
+    withdrawal = m_daily_baseline->withdrawal[0];
+    m_symptomatic_withdraw_compliance_day_1 = m_daily_baseline->withdrawal[1];
+    m_symptomatic_withdraw_compliance_day_2 = m_daily_baseline->withdrawal[2];
+    if (policy.isolation_day_0) { std::fill(std::begin(withdrawal), std::end(withdrawal), *policy.isolation_day_0); }
+    replace(withdrawal, policy.withdrawal[0]);
+    replace(m_symptomatic_withdraw_compliance_day_1, policy.withdrawal[1]);
+    replace(m_symptomatic_withdraw_compliance_day_2, policy.withdrawal[2]);
+
     disease.xmit_work *= policy.work_scale;
     for (int j = 0; j < AgeGroups::total; ++j) {
+        // A valid household contact rate and closure multiplier can still yield an invalid probability together.
+        if (policy.school_closed && (disease.xmit_hh_adult_SC[j] > 1 || disease.xmit_hh_child_SC[j] > 1)) {
+            amrex::Abort("agent.daily_control: household probability exceeds 1 during closure, check disease.child_hh_closure "
+                         "and disease.xmit_hh_adult/child for age group " +
+                         std::to_string(j));
+        }
         disease.xmit_comm[j] *= policy.community_scale;
         disease.xmit_comm_SC[j] *= policy.community_scale;
         disease.xmit_hood[j] *= policy.neighborhood_scale;
         disease.xmit_hood_SC[j] *= policy.neighborhood_scale;
-        if (policy.isolation_day_0) { withdrawal[j] = *policy.isolation_day_0; }
     }
     for (int j = 0; j < SchoolType::total; ++j) {
         disease.xmit_school[j] *= policy.school_scale;
