@@ -25,6 +25,8 @@ agent.workgroup_size = 20
 # agent.air_traffic_filename
 # The nnumber of time steps (days) for the simulation.
 agent.nsteps = 1
+# Set to 1 to request a policy on stdin before each day (see README for the protocol).
+agent.daily_control = 0
 # The plotting interval in time steps; set to -1 for no plotting.
 agent.plot_int = -1
 # The time steps between random travel events; set to -1 for no random travel.

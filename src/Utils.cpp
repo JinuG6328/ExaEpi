@@ -7,13 +7,19 @@
 #include <AMReX_CoordSys.H>
 #include <AMReX_Geometry.H>
 #include <AMReX_IntVect.H>
+#include <AMReX_ParallelDescriptor.H>
 #include <AMReX_ParmParse.H>
+#include <AMReX_Random.H>
 #include <AMReX_RealBox.H>
 
 #include "DemographicData.H"
 #include "Utils.H"
 
+#include <charconv>
 #include <cmath>
+#include <iostream>
+#include <set>
+#include <sstream>
 #include <string>
 
 using namespace amrex;
@@ -89,4 +95,90 @@ void ExaEpi::Utils::getTestParams (TestParams& params, /*!< Test parameters */
     }
 
     pp.query("fast", params.fast);
+    pp.query("daily_control", params.daily_control);
+    if (params.daily_control) {
+#ifdef AMREX_USE_GPU
+        amrex::Abort("agent.daily_control requires a CPU build");
+#else
+        if (ParallelDescriptor::NProcs() != 1 || params.ic_type != ICType::Census || params.num_diseases != 1) {
+            amrex::Abort("agent.daily_control requires one process and a single-disease Census simulation");
+        }
+        if (params.fast || params.weather_int > 0 || params.air_travel_int > 0) {
+            amrex::Abort("agent.daily_control requires agent.fast=0 with weather and air travel disabled");
+        }
+#endif
+    }
+}
+
+DailyPolicy ExaEpi::Utils::readDailyPolicy (int day, const TestParams& params) {
+    std::cout << "READY " << day << std::endl;
+    std::string line;
+    if (!std::getline(std::cin, line)) { amrex::Abort("agent.daily_control: missing command for day " + std::to_string(day)); }
+
+    // Parse one line per request so a missing field cannot consume tomorrow's command.
+    std::istringstream command(line);
+    std::string requested_day, preset, seed_text;
+    const std::string error = "agent.daily_control day " + std::to_string(day) + ": ";
+    if (!(command >> requested_day >> preset >> seed_text) || requested_day != std::to_string(day)) {
+        amrex::Abort(error + "expected '<day> <N|C|W|I> <seed> [key=value ...]'");
+    }
+    int seed = 0;
+    const auto end = seed_text.data() + seed_text.size();
+    const auto result = std::from_chars(seed_text.data(), end, seed);
+    if (result.ec != std::errc{} || result.ptr != end || seed < 0) { amrex::Abort(error + "expected seed 0..2147483647"); }
+
+    DailyPolicy policy;
+    if (preset == "C") {
+        policy.community_scale = policy.neighborhood_scale = 0.25_rt;
+    } else if (preset == "W") {
+        policy.work_scale = 0;
+    } else if (preset == "I") {
+        policy.isolation_day_0 = 1;
+    } else if (preset != "N") {
+        amrex::Abort(error + "unknown preset " + preset);
+    }
+
+    std::set<std::string> seen;
+    for (std::string field; command >> field;) {
+        const auto eq = field.find('=');
+        if (eq == std::string::npos) { amrex::Abort(error + "expected key=value, got " + field); }
+        const auto key = field.substr(0, eq);
+        const auto value = field.substr(eq + 1);
+        if (!seen.insert(key == "travel_scale" ? "travel_prob" : key).second) {
+            amrex::Abort(error + "duplicate control " + key);
+        }
+        if (key == "school_closed") {
+            if (value != "0" && value != "1") { amrex::Abort(error + "school_closed must be 0 or 1"); }
+            policy.school_closed = value == "1";
+            continue;
+        }
+        std::istringstream input(value);
+        double number = 0;
+        if (!(input >> number) || !input.eof() || !std::isfinite(number) || number < 0 || number > 1) {
+            amrex::Abort(error + "expected a number in [0,1] for " + key);
+        }
+        const auto v = static_cast<Real>(number);
+        if (key == "work_scale") {
+            policy.work_scale = v;
+        } else if (key == "community_scale") {
+            policy.community_scale = v;
+        } else if (key == "neighborhood_scale") {
+            policy.neighborhood_scale = v;
+        } else if (key == "school_scale") {
+            policy.school_scale = v;
+        } else if (key == "isolation_day_0") {
+            policy.isolation_day_0 = v;
+        } else if (key == "travel_prob") {
+            policy.travel_prob = v;
+        } else if (key == "travel_scale") {
+            if (!(params.random_travel_prob >= 0 && params.random_travel_prob <= 1)) {
+                amrex::Abort(error + "travel_scale requires agent.random_travel_prob in [0,1]");
+            }
+            policy.travel_prob = v * params.random_travel_prob;
+        } else {
+            amrex::Abort(error + "unknown control " + key);
+        }
+    }
+    if (seed != 0) { amrex::ResetRandomSeed(seed, seed); }
+    return policy;
 }

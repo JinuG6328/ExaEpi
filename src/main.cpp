@@ -301,6 +301,9 @@ void runAgent () {
 
     // if we are doing a restart, we need to fix up the output_file
     if (params.restart_chkfile != "") {
+        if (params.daily_control && params.nsteps <= start_day) {
+            amrex::Abort("agent.daily_control requires agent.nsteps greater than the restart day");
+        }
         for (int d = 0; d < params.num_diseases; d++) {
             if (ParallelDescriptor::IOProcessor()) {
 
@@ -431,6 +434,13 @@ void runAgent () {
                 pc.setActiveWeatherWeek(weatherWeekIndex - firstWeatherWeekIndex);
             }
 
+            // At READY i, diagnostics through day i-1 are complete. Apply withdrawal before today's status update.
+            DailyPolicy policy;
+            if (params.daily_control) {
+                policy = ExaEpi::Utils::readDailyPolicy(i, params);
+                pc.applyDailyPolicy(policy);
+            }
+
             // Update agents' disease status
             pc.updateStatus(disease_stats);
 
@@ -540,14 +550,23 @@ void runAgent () {
 
             if (params.shelter_start > 0 && params.shelter_start + params.shelter_length == i) { pc.shelterStop(); }
 
-            if (params.school_closure_start > 0 && params.school_closure_start == i) { pc.schoolClosureStart(); }
-
-            if (params.school_closure_start > 0 && params.school_closure_start + params.school_closure_length == i) {
-                pc.schoolClosureStop();
+            const int closure_start = params.school_closure_start;
+            if (params.daily_control) {
+                // Resolve the input window anew after any one-day override, including a checkpoint restart.
+                const bool scheduled =
+                        closure_start > 0 && i >= closure_start && i - closure_start < params.school_closure_length;
+                const bool closed = policy.school_closed.value_or(scheduled);
+                if (closed != pc.schoolsClosed()) { pc.setSchoolClosed(closed); }
+            } else if (closure_start > 0) {
+                if (closure_start == i) { pc.schoolClosureStart(); }
+                if (closure_start + params.school_closure_length == i) { pc.schoolClosureStop(); }
             }
 
-            if ((params.random_travel_int > 0) && (i % params.random_travel_int == 0)) {
-                pc.moveRandomTravel(params.random_travel_prob);
+            const bool scheduled_travel = params.random_travel_int > 0 && i % params.random_travel_int == 0;
+            const bool travel_today = policy.travel_prob ? *policy.travel_prob > 0 : scheduled_travel;
+            if (travel_today) {
+                const int communities = params.ic_type == ICType::Census ? censusData.demo.Ncommunity : 0;
+                pc.moveRandomTravel(policy.travel_prob.value_or(params.random_travel_prob), communities);
             }
 
             if ((params.air_travel_int > 0) && (i % params.air_travel_int == 0)) {
@@ -561,7 +580,7 @@ void runAgent () {
             pc.interactEvening(mask_behavior);
             pc.interactNight(mask_behavior);
 
-            if ((params.random_travel_int > 0) && (i % params.random_travel_int == 0)) { pc.returnRandomTravel(); }
+            if (travel_today) { pc.returnRandomTravel(); }
 
             if ((params.air_travel_int > 0) && (i % params.air_travel_int == 0)) { pc.returnAirTravel(); }
 

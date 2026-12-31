@@ -5,6 +5,7 @@
 #define AGENT_CONTAINER_H_
 
 #include <array>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -60,13 +61,15 @@ class AgentContainer : public amrex::ParticleContainer<0, 0, RealIdx::nattribs, 
 
     void moveAgentsRandomWalk();
 
-    void moveRandomTravel(const amrex::Real random_travel_prob);
+    void moveRandomTravel(amrex::Real random_travel_prob, int census_communities = 0);
 
     void returnRandomTravel();
 
     void returnAirTravel();
 
     void updateStatus(MFPtrVec&);
+
+    void applyDailyPolicy(const ExaEpi::DailyPolicy& policy);
 
     void infectAgents(MFPtrVec&);
 
@@ -142,11 +145,19 @@ class AgentContainer : public amrex::ParticleContainer<0, 0, RealIdx::nattribs, 
     ActiveWeather* awd;
 
   protected:
-    bool m_schools_closed = false; ///< Allocate extra source groups only during closure.
+    bool m_schools_closed = false;              ///< Allocate extra source groups only during closure.
     amrex::Real m_shelter_compliance = 0.95_rt; /*!< Shelter-in-place compliance rate */
 
     std::vector<DiseaseParm*> m_h_parm;         /*!< Disease parameters */
     std::vector<DiseaseParm*> m_d_parm;         /*!< Disease parameters (GPU device) */
+
+    struct DailyBaseline {
+        DiseaseParm disease;
+        amrex::GpuArray<amrex::Real, AgeGroups::total> withdrawal;
+    };
+    std::optional<DailyBaseline> m_daily_baseline;
+
+    void syncDiseaseParameters(int d);
 
     std::unique_ptr<DiseaseCouplingParm<PTDType>> m_disease_coupling;
 

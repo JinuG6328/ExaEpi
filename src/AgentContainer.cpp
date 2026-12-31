@@ -136,18 +136,47 @@ AgentContainer::AgentContainer (const amrex::Geometry& a_geom,                  
         // now read any disease-specific input, if available
         m_h_parm[d]->readInputs(std::string("disease_" + a_disease_names[d]));
         m_h_parm[d]->initialize();
-
-#ifdef AMREX_USE_GPU
-        amrex::Gpu::htod_memcpy(m_d_parm[d], m_h_parm[d], sizeof(DiseaseParm));
-#else
-        std::memcpy(m_d_parm[d], m_h_parm[d], sizeof(DiseaseParm));
-#endif
+        syncDiseaseParameters(d);
     }
 
     m_disease_coupling = std::make_unique<DiseaseCouplingParm<PTDType>>(m_num_diseases);
     m_disease_coupling->ReadInputs("disease_coupling");
 
     max_attribute_values.fill(-1);
+}
+
+void AgentContainer::syncDiseaseParameters (int d) {
+#ifdef AMREX_USE_GPU
+    amrex::Gpu::htod_memcpy(m_d_parm[d], m_h_parm[d], sizeof(DiseaseParm));
+#else
+    std::memcpy(m_d_parm[d], m_h_parm[d], sizeof(DiseaseParm));
+#endif
+}
+
+/*! \brief Apply one day's policy relative to the initialized input rates, including school closure rates. */
+void AgentContainer::applyDailyPolicy (const ExaEpi::DailyPolicy& policy) {
+    AMREX_ALWAYS_ASSERT(m_num_diseases == 1);
+    auto& disease = *m_h_parm[0];
+    auto& withdrawal = m_symptomatic_withdraw_compliance_day_0;
+    if (!m_daily_baseline) { m_daily_baseline = DailyBaseline{disease, withdrawal}; }
+
+    // initialize() already applied p_trans. Restore the same rates on every day, even for repeated actions.
+    disease = m_daily_baseline->disease;
+    withdrawal = m_daily_baseline->withdrawal;
+    disease.xmit_work *= policy.work_scale;
+    for (int j = 0; j < AgeGroups::total; ++j) {
+        disease.xmit_comm[j] *= policy.community_scale;
+        disease.xmit_comm_SC[j] *= policy.community_scale;
+        disease.xmit_hood[j] *= policy.neighborhood_scale;
+        disease.xmit_hood_SC[j] *= policy.neighborhood_scale;
+        if (policy.isolation_day_0) { withdrawal[j] = *policy.isolation_day_0; }
+    }
+    for (int j = 0; j < SchoolType::total; ++j) {
+        disease.xmit_school[j] *= policy.school_scale;
+        disease.xmit_school_a2c[j] *= policy.school_scale;
+        disease.xmit_school_c2a[j] *= policy.school_scale;
+    }
+    syncDiseaseParameters(0);
 }
 
 /*! \brief Send agents on a random walk around the neighborhood
@@ -267,14 +296,12 @@ void AgentContainer::moveAgentsToHome () {
     AMREX_ASSERT(OK());
 }
 
-/*! \brief Move agents randomly
-
-    For each agent, set its position to a random location with a probabilty of 0.01%
-*/
-void AgentContainer::moveRandomTravel (const amrex::Real random_travel_prob) {
+/*! \brief Send eligible agents on a one-day trip with the specified probability. */
+void AgentContainer::moveRandomTravel (amrex::Real random_travel_prob, int census_communities) {
     BL_PROFILE("AgentContainer::moveRandomTravel");
 
     const Box& domain = Geom(0).Domain();
+    const auto dx = Geom(0).CellSizeArray();
     int i_max = domain.length(0);
     int j_max = domain.length(1);
     for (int lev = 0; lev <= finestLevel(); ++lev) {
@@ -287,8 +314,9 @@ void AgentContainer::moveRandomTravel (const amrex::Real random_travel_prob) {
             auto& ptile = plev[{mfi.index(), mfi.LocalTileIndex()}];
             const auto& ptd = ptile.getParticleTileData();
             auto& aos = ptile.GetArrayOfStructs();
-            ParticleType* pstruct = &(aos[0]);
             const size_t np = aos.numParticles();
+            if (np == 0) { continue; }
+            ParticleType* pstruct = &(aos[0]);
             auto& soa = ptile.GetStructOfArrays();
             auto random_travel_ptr = soa.GetIntData(IntIdx::random_travel).data();
             auto withdrawn_ptr = soa.GetIntData(IntIdx::withdrawn).data();
@@ -299,10 +327,15 @@ void AgentContainer::moveRandomTravel (const amrex::Real random_travel_prob) {
                     ParticleType& p = pstruct[i];
                     if (amrex::Random(engine) < random_travel_prob) {
                         random_travel_ptr[i] = i;
-                        int i_random = int(amrex::Real(i_max) * amrex::Random(engine));
-                        int j_random = int(amrex::Real(j_max) * amrex::Random(engine));
-                        p.pos(0) = i_random;
-                        p.pos(1) = j_random;
+                        if (census_communities > 0) {
+                            // Census communities occupy the first cells of a padded [0,1) x [0,1) mesh.
+                            const auto cell = domain.atOffset(amrex::Random_int(census_communities, engine));
+                            p.pos(0) = static_cast<ParticleReal>((cell[0] + 0.5_rt) * dx[0]);
+                            p.pos(1) = static_cast<ParticleReal>((cell[1] + 0.5_rt) * dx[1]);
+                        } else {
+                            p.pos(0) = int(amrex::Real(i_max) * amrex::Random(engine));
+                            p.pos(1) = int(amrex::Real(j_max) * amrex::Random(engine));
+                        }
                         weatherIdxPtr[i] = -weatherIdxPtr[i] - 2;
                     }
                 }
@@ -310,8 +343,7 @@ void AgentContainer::moveRandomTravel (const amrex::Real random_travel_prob) {
         }
     }
 
-    // Redistribute();
-    // AMREX_ALWAYS_ASSERT(OK());
+    // The morning commute redistributes travelers together with everyone else.
 }
 
 /*! \brief Select agents to travel by air
@@ -474,8 +506,9 @@ void AgentContainer::returnRandomTravel () {
         for (MFIter mfi = MakeMFIter(lev); mfi.isValid(); ++mfi) {
             auto& ptile = plev[{mfi.index(), mfi.LocalTileIndex()}];
             auto& aos = ptile.GetArrayOfStructs();
-            ParticleType* pstruct = &(aos[0]);
             const size_t np = aos.numParticles();
+            if (np == 0) { continue; }
+            ParticleType* pstruct = &(aos[0]);
             auto& soa = ptile.GetStructOfArrays();
             auto random_travel_ptr = soa.GetIntData(IntIdx::random_travel).data();
             auto home_i_ptr = soa.GetIntData(IntIdx::home_i).data();

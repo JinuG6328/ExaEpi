@@ -1,7 +1,8 @@
-// CPU regression for the three fast contact kernels. All data are synthetic.
+// CPU regressions for the fast contact kernels and random travel. All data are synthetic.
 #include "AgentContainer.H"
 #include <AMReX.H>
 #include <AMReX_ParmParse.H>
+#include <array>
 #include <cmath>
 #include <iterator>
 
@@ -156,11 +157,60 @@ void runTest () {
     check(true);
     Print() << "PASS: fast school-closure interactions, parameter overrides and flag restoration\n";
 }
+
+void testRandomTravel () {
+    using namespace amrex;
+    constexpr int communities = 4, count = 128;
+    const auto geom = getGeometry(communities); // Four valid cells and two padding cells.
+    const auto dx = geom.CellSizeArray();
+    const BoxArray ba(geom.Domain());
+    const DistributionMapping dm(ba);
+    AgentContainer agents(geom, dm, ba, 1, {"default"}, false, ExaEpi::ICType::Census);
+    for (MFIter mfi = agents.MakeMFIter(0); mfi.isValid(); ++mfi) {
+        auto& tile = agents.DefineAndReturnParticleTile(0, mfi);
+        tile.resize(count);
+        auto data = tile.getParticleTileData();
+        for (int i = 0; i < count; ++i) {
+            const auto home = geom.Domain().atOffset(i % communities);
+            setAgentData(data, i, home[0], home[1], dx, i + 1, 0, 3, i, 0, 1);
+            data.m_idata[IntIdx::withdrawn][i] = 0;
+            data.m_idata[IntIdx::weatherLookup][i] = 7;
+        }
+    }
+    ResetRandomSeed(1701, 1701);
+    for (int day = 0; day < 2; ++day) {
+        agents.moveRandomTravel(1, communities);
+        auto away = agents.GetParticles(0).begin()->second.getParticleTileData();
+        std::array<bool, communities> visited{};
+        for (int i = 0; i < count; ++i) {
+            AMREX_ALWAYS_ASSERT(away.m_idata[IntIdx::random_travel][i] >= 0);
+            const auto cell = getParticleCell(away, i, geom.ProbLoArray(), geom.InvCellSizeArray(), geom.Domain());
+            const auto dest = geom.Domain().index(cell);
+            AMREX_ALWAYS_ASSERT(geom.Domain().contains(cell) && dest >= 0 && dest < communities);
+            visited[dest] = true;
+            for (int d = 0; d < 2; ++d) {
+                AMREX_ALWAYS_ASSERT(std::abs(away[i].pos(d) / dx[d] - cell[d] - 0.5) < 1.e-6);
+            }
+        }
+        for (bool seen : visited) {
+            AMREX_ALWAYS_ASSERT(seen);
+        }
+        agents.returnRandomTravel();
+        auto back = agents.GetParticles(0).begin()->second.getParticleTileData();
+        for (int i = 0; i < count; ++i) {
+            AMREX_ALWAYS_ASSERT(back.m_idata[IntIdx::random_travel][i] == -1 && back.m_idata[IntIdx::weatherLookup][i] == 7);
+            AMREX_ALWAYS_ASSERT(std::abs(back[i].pos(0) / dx[0] - back.m_idata[IntIdx::home_i][i] - 0.5) < 1.e-6);
+            AMREX_ALWAYS_ASSERT(std::abs(back[i].pos(1) / dx[1] - back.m_idata[IntIdx::home_j][i] - 0.5) < 1.e-6);
+        }
+    }
+    Print() << "PASS: random travel uses valid Census cell centers and restores home positions\n";
+}
 } // namespace
 
 int main (int argc, char** argv) {
     amrex::Initialize(argc, argv);
     runTest();
+    testRandomTravel();
     amrex::Finalize();
     return 0;
 }

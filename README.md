@@ -1,5 +1,7 @@
 # ExaEpi
 
+This fork supports [daily policy control from Python](#daily-policy-control) while the simulation stays in memory.
+
 ## Fixes in this fork
 
 | Area | What went wrong | What changed |
@@ -70,6 +72,174 @@ Subsequent runs will start from the checkpoint by adding "agent.restart=chk00000
 
 mpirun -np 1 ./agent ../../examples/inputs.ca agent.restart=chk00000
 
+## Daily policy control
+
+Set `agent.daily_control=1` to adjust seven controls independently before each
+simulated day. You can mix presets and custom actions in a [JSON schedule](examples/daily_schedule.json)
+or choose each action from Python as observations arrive. One `agent` process
+keeps the population in memory. Checkpoints still follow `agent.check_int`.
+With the default `agent.daily_control=0`, existing runs read no policy commands.
+
+Use a single CPU process with one Census disease, `agent.fast=0`, weather
+and air travel disabled. OpenMP threads are supported. Keep the thread count
+fixed when comparing runs. The [Python driver](examples/daily_control.py)
+uses only the Python 3 standard library.
+
+### Run a seven-day schedule
+
+From the repository root, build the CPU executable and run the Bay Area
+example in a fresh directory. The example reads `data/CensusData/BayArea.dat`
+and `BayArea-wf.bin` from a full checkout.
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_STANDARD=20 -DAMReX_MPI=OFF
+cmake --build build --parallel 4
+mkdir -p runs/fixed
+cd runs/fixed
+python3 ../../examples/daily_control.py ../../build/bin/agent ../../examples/inputs.bay @../../examples/daily_schedule.json agent.seed=721021
+```
+
+The driver enables daily control, sets `agent.nsteps` to the schedule length
+and writes diagnostics to `output.dat`. The JSON file contains one entry per day
+starting at day 0. Replace `@../../examples/daily_schedule.json` with
+`CNWINCN` to run the original seven-day preset sequence.
+
+### Combine controls
+
+Use a dictionary for any subset of the seven controls. The four transmission
+scales range from 0 to 1. A scale of `0.7` retains 70% of the configured rate.
+
+| Control | Example | Effect for that day |
+| --- | --- | --- |
+| `work_scale` | `0.5` | Halve workplace transmission, including adult-to-adult contacts at work. |
+| `community_scale` | `0.7` | Scale community rates separately from neighborhood rates. |
+| `neighborhood_scale` | `0.8` | Scale neighborhood rates at home and work. Both neighborhood and community scales also apply during school closures. |
+| `school_scale` | `0.4` | Scale student-to-student, adult-to-child and child-to-adult rates across school types. |
+| `isolation_day_0` | `0.9` | Set the probability of withdrawal at symptom onset to 90% for all ages. The following two days retain their configured probabilities. |
+| `travel_prob` | `0.0001` | Give each eligible agent a 0.01% probability of a random trip today. Zero cancels today's trips. |
+| `school_closed` | `true` | Close all schools and daycares. Use `false` to open them, including during a scheduled closure. |
+
+Both probabilities range from 0 to 1. Instead of `travel_prob`, you may use
+`travel_scale` to multiply `agent.random_travel_prob` by a factor in [0, 1].
+Use only one of these two forms. Either overrides the travel interval for
+today, even if periodic travel is disabled. Omit both to follow the input
+schedule. Air travel is separate and stays disabled.
+
+Omitting `school_closed` follows the configured school closure window for
+the current day. Closing schools also changes educator attendance and
+household and neighborhood contacts. Setting `school_scale=0` alone leaves
+attendance and those other contacts unchanged.
+
+**Every entry lasts one day.** Unspecified fields start from the input
+configuration or the selected preset. For example, these four JSON entries
+combine two controls, modify one part of a preset, close schools for a day,
+then return to the configured schedule.
+
+```json
+[
+  {"work_scale": 0.5, "isolation_day_0": 0.9},
+  {"preset": "C", "neighborhood_scale": 0.8},
+  {"school_closed": true, "travel_prob": 0},
+  "N"
+]
+```
+
+### Presets
+
+The original letters work in the CLI, JSON and Python. An empty dictionary
+is equivalent to `N`. Explicit fields override the preset, so the second
+entry above uses community scale 0.25 and neighborhood scale 0.8.
+
+| Action | Effect for that day |
+| --- | --- |
+| `N` | Use the configured baseline. |
+| `C` | Multiply `disease.xmit_comm` and `disease.xmit_hood` by 0.25, including the corresponding school-closure rates. |
+| `W` | Set workplace transmission (`disease.xmit_work`) to zero. |
+| `I` | Set withdrawal probability at symptom onset (`agent.symptomatic_withdraw_compliance_day_0`) to 1 for every age group. |
+
+Each day starts from the rates in the input file and command-line overrides.
+For example, `CCN` applies 25% of baseline on both days 0 and 1 and restores
+baseline on day 2. Earlier infections and withdrawals remain in the population.
+
+### Choose a policy from observations
+
+Start again from the repository root. This example uses the previous day's
+`NewI` count to select between a preset and a combination of all seven controls.
+Replace `choose` with your own policy.
+
+```sh
+mkdir -p runs/adaptive
+cd runs/adaptive
+PYTHONPATH=../../examples python3 - <<'PY'
+from daily_control import run
+
+def choose(day, previous):
+    if previous is None or previous["NewI"] < 5:
+        return "N", 0
+    return {
+        "work_scale": 0.5,
+        "community_scale": 0.7,
+        "neighborhood_scale": 0.8,
+        "school_scale": 0.4,
+        "isolation_day_0": 0.9,
+        "travel_prob": 0.0001,
+        "school_closed": previous["NewI"] >= 20,
+    }, 0
+
+run("../../build/bin/agent", "../../examples/inputs.bay", choose,
+    "agent.nsteps=7", "agent.seed=721021")
+PY
+```
+
+The callback receives the absolute day and the last completed diagnostic row
+as a dictionary (`None` on day 0). It returns an action and a seed.
+Row `d` is recorded **before** day `d` contacts. A contact change on day
+`d` can first affect row `d+1`, available at the day `d+2` decision.
+
+### Protocol and restarts
+
+Other controllers can launch `agent <inputs> agent.daily_control=1` directly.
+Read stdout line by line, ignoring ordinary logs. For each `READY <day>`,
+write and flush one line on stdin using `<day> <preset> <seed> [key=value ...]`.
+Use `0` or `1` for `school_closed` on stdin, JSON booleans in files and Python
+booleans in callbacks. For example, the following commands use a preset on
+day 21, combine three fields on day 22 and restore the input settings on day 23.
+
+```text
+21 C 0
+22 N 0 work_scale=0.5 isolation_day_0=0.9 school_closed=1
+23 N 0
+```
+
+Missing commands, incorrect days, unknown or repeated keys, out-of-range
+values and invalid seeds stop the run. The simulation can exit early if all
+infections clear.
+
+- Seed `0` continues the current random stream. A seed from `1` through
+  `2147483647` resets it before the day's status update. Use `agent.seed`
+  for initialization. Checkpoints do not save the random stream.
+- For a restart, keep the matching diagnostic history in the run directory.
+  With `agent.restart=chk00021 agent.nsteps=28`, the first prompt is
+  `READY 21` and the last is `READY 27` if the run completes.
+  Keep daily control enabled and supply the original closure and travel
+  settings again. This restores the scheduled school state even when the
+  checkpoint saved a one-day closure. Restarting without daily control
+  can leave schools closed until a scheduled reopening.
+  The Python schedule is indexed from day 0, including on restart.
+
+**Reproducibility note.** Census random travel now selects valid community
+cell centers and excludes padding cells. Older builds used grid indices as
+physical coordinates. Runs with random travel enabled can therefore differ
+from older builds, including runs using only the input-file travel schedule.
+
+Run these checks from the repository root. They use synthetic data. The
+second command reuses objects from a CPU build with CMake's Unix Makefiles
+generator to check school interactions, travel destinations and return trips.
+
+```sh
+python3 tests/regression/run_daily_control.py build/bin/agent
+python3 tests/regression/run_school_closure.py build
+```
 
 ## Looking at the output
 

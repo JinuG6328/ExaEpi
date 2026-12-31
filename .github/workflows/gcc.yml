@@ -113,3 +113,7 @@ jobs:
             -DCMAKE_CXX_COMPILER=$(which g++-11)   \
             -DCMAKE_Fortran_COMPILER=$(which gfortran-11)
         make -j 2
+    - name: Test daily controls, school closures and Census travel
+      run: |
+        python3 tests/regression/run_daily_control.py build/bin/agent
+        python3 tests/regression/run_school_closure.py build

@@ -7,6 +7,7 @@
 
 #include <AMReX_Geometry.H>
 #include <AMReX_IntVect.H>
+#include <optional>
 #include <vector>
 
 #include "DemographicData.H"
@@ -23,6 +24,7 @@ struct TestParams {
                                                                (see ExaEpi::Utils::getGeometry) */
     int max_box_size;                                     /*!< box size */
     int nsteps = 1;                                       /*!< number of simulation steps */
+    bool daily_control = false;                           /*!< request a policy on stdin before each day's status update */
     int plot_int = -1;                                    /*!< plot interval (see ExaEpi::IO::writePlotFile) */
     int check_int = -1;                                   /*!< checkpoint interval (see ExaEpi::IO::writeCheckpointFile) */
     int random_travel_int = -1;                           /*!< steps between random travel events
@@ -97,11 +99,25 @@ struct ICType {
     };
 };
 
+/*! \brief One day's overrides. Omitted probabilities and closure follow the input configuration. */
+struct DailyPolicy {
+    amrex::Real work_scale = 1;
+    amrex::Real community_scale = 1;
+    amrex::Real neighborhood_scale = 1;
+    amrex::Real school_scale = 1;
+    std::optional<amrex::Real> isolation_day_0;
+    std::optional<amrex::Real> travel_prob;
+    std::optional<bool> school_closed;
+};
+
 /*! \brief Namespace with utility functions */
 namespace Utils {
 
 void getTestParams(ExaEpi::TestParams& params, const std::string& prefix);
-}
+
+/*! \brief Request today's policy and optionally reset the random stream. */
+DailyPolicy readDailyPolicy(int day, const TestParams& params);
+} // namespace Utils
 } // namespace ExaEpi
 
 #endif

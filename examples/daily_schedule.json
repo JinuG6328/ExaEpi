@@ -1,0 +1,17 @@
+[
+  "N",
+  {
+    "work_scale": 0.5,
+    "community_scale": 0.7,
+    "neighborhood_scale": 0.8,
+    "school_scale": 0.4,
+    "isolation_day_0": 0.9,
+    "travel_prob": 0.0001,
+    "school_closed": false
+  },
+  {"preset": "C", "work_scale": 0.5},
+  {"school_closed": true, "travel_prob": 0},
+  {"school_closed": true, "isolation_day_0": 0.8},
+  {"school_closed": false, "school_scale": 0.5},
+  "N"
+]
