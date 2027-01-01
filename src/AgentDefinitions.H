@@ -140,6 +140,23 @@ int i0 (const int a_d /*!< Disease index */) {
     return a_d * IntIdxDisease::nattribs;
 }
 
+// The last runtime integer follows all disease fields. Keep withdrawn binary for
+// contact kernels and output, while each cause can be released independently.
+namespace Withdrawal {
+constexpr int shelter = 1 << ExaEpi::max_num_diseases;
+
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
+int index (int diseases) {
+    return i0(diseases);
+}
+
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
+void set (int& withdrawn, int& reasons, int cause, bool active) {
+    reasons = active ? (reasons | cause) : (reasons & ~cause);
+    withdrawn = (reasons != 0);
+}
+} // namespace Withdrawal
+
 /*! \brief Compute index offsets for runtime real-type disease attributes */
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
 int r0 (const int a_d /*!< Disease index */) {
@@ -360,6 +377,7 @@ void setAgentData (PTDType& ptd, int ip, int i, int j, const amrex::GpuArray<amr
 
     for (int d = 0; d < n_disease; d++) {
         ptd.m_runtime_idata[i0(d) + IntIdxDisease::status][ip] = 0;
+        ptd.m_runtime_idata[i0(d) + IntIdxDisease::symptomatic][ip] = SymptomStatus::presymptomatic;
         ptd.m_runtime_rdata[r0(d) + RealIdxDisease::treatment_timer][ip] = 0.0_prt;
         ptd.m_runtime_rdata[r0(d) + RealIdxDisease::disease_counter][ip] = 0.0_prt;
         ptd.m_runtime_rdata[r0(d) + RealIdxDisease::prob][ip] = 0.0_prt;
@@ -385,6 +403,9 @@ void setAgentData (PTDType& ptd, int ip, int i, int j, const amrex::GpuArray<amr
     ptd.m_idata[IntIdx::work_nborhood][ip] = nborhood;
     ptd.m_idata[IntIdx::workgroup][ip] = 0;
     ptd.m_idata[IntIdx::naics][ip] = 0;
+    ptd.m_idata[IntIdx::withdrawn][ip] = 0;
+    ptd.m_runtime_idata[Withdrawal::index(n_disease)][ip] = 0;
+    ptd.m_idata[IntIdx::weatherLookup][ip] = 0;
     ptd.m_idata[IntIdx::random_travel][ip] = -1;
     ptd.m_idata[IntIdx::air_travel][ip] = -1;
 }

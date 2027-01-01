@@ -1,0 +1,7 @@
+[
+  {"shelter_compliance": 0.5},
+  {"shelter_compliance": 0.5},
+  {"shelter_compliance": 0.6},
+  {"shelter_on": false},
+  {"shelter_on": true, "shelter_compliance": 0.5}
+]

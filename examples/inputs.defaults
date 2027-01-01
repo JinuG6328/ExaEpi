@@ -41,11 +41,11 @@ agent.aggregated_diag_int = -1
 agent.aggregated_diag_prefix = cases
 # The random seed used in the simulation.
 agent.seed = 0
-# The time step on which to start shelter-in-place; set to -1 to disable.
+# First shelter day, including 0. Set to -1 to disable.
 agent.shelter_start = -1
 # The time steps that shelter-in-place lasts.
 agent.shelter_length = 0
-# The compliance rate for shelter-in-place, i.e. the probability of an agent actually sheltering.
+# Fraction of agents selected for shelter-in-place using a fixed order of agent IDs.
 agent.shelter_compliance = 0.95
 # The time step on which to close all schools (including daycares); set to -1 to disable.
 agent.school_closure_start = -1

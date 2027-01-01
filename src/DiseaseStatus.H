@@ -102,6 +102,7 @@ void DiseaseStatus<AC, ACT, ACTD, A>::updateAgents (AC& a_agents, /*!< Agent con
             auto hosp_i_ptr = soa.GetIntData(IntIdx::hosp_i).data();
             auto hosp_j_ptr = soa.GetIntData(IntIdx::hosp_j).data();
             auto withdrawn_ptr = soa.GetIntData(IntIdx::withdrawn).data();
+            auto reasons = soa.GetIntData(IntIdx::nattribs + Withdrawal::index(n_disease)).data();
 
             int i_RT = IntIdx::nattribs;
             int r_RT = RealIdx::nattribs;
@@ -165,7 +166,7 @@ void DiseaseStatus<AC, ACT, ACTD, A>::updateAgents (AC& a_agents, /*!< Agent con
                         }
                         // check for withdrawn
                         if (symptomatic_ptr[i] == SymptomStatus::symptomatic && !inHospital(i, ptd)) {
-                            if (withdrawn_ptr[i] == 0) {
+                            if ((reasons[i] & (1 << d)) == 0) {
                                 amrex::Real withdraw_compliance = 0.0_rt;
                                 if (counter_ptr[i] == incb_period) {
                                     withdraw_compliance = compliance_day_0[age_group_ptr[i]];
@@ -174,7 +175,9 @@ void DiseaseStatus<AC, ACT, ACTD, A>::updateAgents (AC& a_agents, /*!< Agent con
                                 } else if (counter_ptr[i] == incb_period + 2) {
                                     withdraw_compliance = compliance_day_2[age_group_ptr[i]];
                                 }
-                                if (Random(engine) < withdraw_compliance) { withdrawn_ptr[i] = 1; }
+                                if (Random(engine) < withdraw_compliance) {
+                                    Withdrawal::set(withdrawn_ptr[i], reasons[i], 1 << d, true);
+                                }
                             }
                             // chance of hospitalization on day indicated by delay
                             if (counter_ptr[i] == incb_period + hospital_delay) {
@@ -184,8 +187,7 @@ void DiseaseStatus<AC, ACT, ACTD, A>::updateAgents (AC& a_agents, /*!< Agent con
                                 if (timer_ptr[i] > 0) {
                                     // will be hospitalized
                                     marked_for_hosp_ptr[i] = 1;
-                                    // make this withdrawn
-                                    withdrawn_ptr[i] = 1;
+                                    Withdrawal::set(withdrawn_ptr[i], reasons[i], 1 << d, true);
                                 }
                             }
                         }
@@ -196,7 +198,7 @@ void DiseaseStatus<AC, ACT, ACTD, A>::updateAgents (AC& a_agents, /*!< Agent con
                         counter_ptr[i] = static_cast<ParticleReal>(RandomGamma(immune_length_alpha, immune_length_beta, engine)) +
                                          static_cast<ParticleReal>(immune_length_loc);
                         symptomatic_ptr[i] = SymptomStatus::presymptomatic;
-                        withdrawn_ptr[i] = 0;
+                        Withdrawal::set(withdrawn_ptr[i], reasons[i], 1 << d, false);
                     }
                 });
 

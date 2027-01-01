@@ -244,6 +244,9 @@ def test_daily_control(agent, root):
         "agent.symptomatic_withdraw_compliance_day_0=0,0,0,0,0,0 isolation_day_0=0.2",
         "travel_scale=1 agent.random_travel_int=1", "agent.random_travel_prob=0.1 travel_prob=0",
         "school_closed=1 agent.school_closure_start=1", "agent.school_closure_length=2 school_closed=0",
+        "shelter_on=2", "shelter_compliance=nan", "agent.shelter_compliance=1.1", "agent.shelter_start=-2",
+        "agent.shelter_length=-1", "agent.shelter_start=0 shelter_on=0", "agent.shelter_length=1 shelter_compliance=0",
+        "agent.shelter_compliance=0.5 shelter_compliance=1",
     ))
     for i, message in enumerate(invalid):
         run(f"invalid-{i}", 1, commands=message, invalid=True)
@@ -258,6 +261,8 @@ def test_daily_control(agent, root):
         '{"agent.school_closure_start":0}', '{"disease.child_hh_closure":1e999}', '{"agent.random_travel_int":2147483648}',
         '{"isolation_day_0":1,"agent.symptomatic_withdraw_compliance_day_0":[0,0,0,0,0,0]}',
         '{"agent.random_travel_int":2,"travel_prob":0}', '{"school_closed":false,"agent.school_closure_start":2}',
+        '{"shelter_on":1}', '{"shelter_compliance":-0.1}', '{"agent.shelter_start":-2}', '{"agent.shelter_length":1.5}',
+        '{"shelter_on":false,"agent.shelter_start":0}', '{"agent.shelter_compliance":1,"shelter_compliance":0.7}',
     ]:
         (root / "invalid.json").write_text(f'["N", {bad}]')
         result = subprocess.run([sys.executable, str(driver), "missing-agent", "inputs", "@invalid.json"],

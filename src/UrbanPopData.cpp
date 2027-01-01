@@ -421,6 +421,7 @@ void UrbanPopData::initAgents (AgentContainer& pc, const ExaEpi::TestParams& par
         int i_RT = IntIdx::nattribs;
         int r_RT = RealIdx::nattribs;
         int n_disease = pc.m_num_diseases;
+        soa.GetIntData(i_RT + Withdrawal::index(n_disease)).assign(0);
         for (int d = 0; d < n_disease; d++) {
             soa.GetRealData(r_RT + r0(d) + RealIdxDisease::treatment_timer).assign(0.0_rt);
             soa.GetRealData(r_RT + r0(d) + RealIdxDisease::disease_counter).assign(0.0_rt);

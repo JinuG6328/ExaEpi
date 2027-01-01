@@ -77,6 +77,7 @@ void AgentContainer::addAttributes () {
     for (int i = 0; i < m_num_diseases * IntIdxDisease::nattribs; i++) {
         AddIntComp(communicate_this_comp);
     }
+    AddIntComp("withdrawal_reasons", communicate_this_comp);
 }
 
 /*! Constructor:
@@ -107,7 +108,6 @@ AgentContainer::AgentContainer (const amrex::Geometry& a_geom,                  
 
     amrex::ParmParse pp("agent");
 
-    pp.query("shelter_compliance", m_shelter_compliance);
     queryGpuArray<int, SchoolType::total>(pp, "student_teacher_ratio", m_student_teacher_ratio);
 
     queryGpuArray<Real, AgeGroups::total>(pp, "symptomatic_withdraw_compliance_day_0", m_symptomatic_withdraw_compliance_day_0);
@@ -278,7 +278,7 @@ void AgentContainer::moveAgentsToWork () {
             auto work_j_ptr = soa.GetIntData(IntIdx::work_j).data();
 
             amrex::ParallelFor(np, [=] AMREX_GPU_DEVICE (int ip) noexcept {
-                if (!inHospital(ip, ptd) && !isOnTravel(ip, ptd)) {
+                if (!inHospital(ip, ptd) && !isOnTravel(ip, ptd) && !ptd.m_idata[IntIdx::withdrawn][ip]) {
                     ParticleType& p = pstruct[ip];
                     p.pos(0) = static_cast<ParticleReal>((work_i_ptr[ip] + 0.5_rt) * dx[0]);
                     p.pos(1) = static_cast<ParticleReal>((work_j_ptr[ip] + 0.5_rt) * dx[1]);
@@ -768,60 +768,84 @@ void AgentContainer::updateStatus (MFPtrVec& a_disease_stats /*!< Community-wise
     }
 }
 
-/*! \brief Start shelter-in-place */
-void AgentContainer::shelterStart () {
-    BL_PROFILE("AgentContainer::shelterStart");
+namespace {
+// Odd multiplication, addition and right xor-shifts each permute a power-of-two
+// range. Skip ranks outside [0, count) to obtain a stable permutation of Census
+// IDs without sorting the population, storing scores or consuming simulation RNG.
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE
+ULong shelterRank (ULong x, ULong count, ULong mask, int shift) {
+    do {
+        x = (x * 0x9e3779b97f4a7c15ULL + 0x632be59bd9b4e019ULL) & mask;
+        x ^= x >> shift;
+        x = (x * 0xbf58476d1ce4e5b9ULL + 0x94d049bb133111ebULL) & mask;
+        x ^= x >> shift;
+        x = (x * 0x94d049bb133111ebULL) & mask;
+        x ^= x >> shift;
+    } while (x >= count);
+    return x;
+}
+} // namespace
 
-    amrex::Print() << "Starting shelter in place order \n";
+void AgentContainer::setShelter (double compliance) {
+    BL_PROFILE("AgentContainer::setShelter");
+    AMREX_ALWAYS_ASSERT(compliance >= 0 && compliance <= 1);
+    if (compliance == m_active_shelter) { return; }
+    m_active_shelter = compliance;
 
+    // One-rank Census assigns consecutive, permanent IDs starting at 1.
+    // Other population sources can have sparse IDs or repeat IDs across birth ranks.
+    const bool dense = ic_type == ExaEpi::ICType::Census && ParallelDescriptor::NProcs() == 1;
+    const ULong count = dense ? static_cast<ULong>(TotalNumberOfParticles()) : (1ULL << 53);
+    const ULong target = static_cast<ULong>(std::round(compliance * static_cast<double>(count)));
+    ULong mask = 1;
+    int bits = 1;
+    while (mask + 1 < count) {
+        mask = (mask << 1) | 1;
+        ++bits;
+    }
+    const int shift = (bits + 1) / 2;
+    const int reason_idx = Withdrawal::index(m_num_diseases);
     for (int lev = 0; lev <= finestLevel(); ++lev) {
-        auto& plev = GetParticles(lev);
-
 #ifdef AMREX_USE_OMP
 #pragma omp parallel if (Gpu::notInLaunchRegion())
 #endif
-        for (MFIter mfi = MakeMFIter(lev); mfi.isValid(); ++mfi) {
-            int gid = mfi.index();
-            int tid = mfi.LocalTileIndex();
-            auto& ptile = plev[std::make_pair(gid, tid)];
-            auto& soa = ptile.GetStructOfArrays();
-            const auto np = ptile.numParticles();
-            if (np == 0) { continue; }
-
-            auto withdrawn_ptr = soa.GetIntData(IntIdx::withdrawn).data();
-
-            auto shelter_compliance = m_shelter_compliance;
-            amrex::ParallelForRNG(np, [=] AMREX_GPU_DEVICE (int i, amrex::RandomEngine const& engine) noexcept {
-                if (amrex::Random(engine) < shelter_compliance) { withdrawn_ptr[i] = 1; }
+        for (ParIterType pti(*this, lev); pti.isValid(); ++pti) {
+            auto ptd = pti.GetParticleTile().getParticleTileData();
+            ParallelFor(pti.numParticles(), [=] AMREX_GPU_DEVICE (int i) noexcept {
+                const ULong id = static_cast<ULong>(ptd[i].id()) - 1;
+                const ULong cpu = static_cast<ULong>(ptd[i].cpu());
+                const ULong key = dense && cpu == 0 && id < count ? id : (id + cpu * 0x9e3779b97f4a7c15ULL) % count;
+                const bool active = ptd.m_runtime_idata[IntIdxDisease::status][i] != Status::dead && target > 0 &&
+                                    (target == count || shelterRank(key, count, mask, shift) < target);
+                Withdrawal::set(ptd.m_idata[IntIdx::withdrawn][i], ptd.m_runtime_idata[reason_idx][i], Withdrawal::shelter,
+                                active);
             });
         }
     }
 }
 
-/*! \brief Stop shelter-in-place */
-void AgentContainer::shelterStop () {
-    BL_PROFILE("AgentContainer::shelterStop");
-
-    amrex::Print() << "Stopping shelter in place order \n";
-
+void AgentContainer::restoreWithdrawalState (bool legacy) {
+    // Re-evaluate today's order even if the restarted run starts with shelter off.
+    m_active_shelter = -1;
+    if (!legacy) { return; }
+    // Old checkpoints only recorded the union. Conservatively retain isolation
+    // for withdrawn symptomatic or hospitalized cases until their disease clears.
+    const int diseases = m_num_diseases;
     for (int lev = 0; lev <= finestLevel(); ++lev) {
-        auto& plev = GetParticles(lev);
-
-#ifdef AMREX_USE_OMP
-#pragma omp parallel if (Gpu::notInLaunchRegion())
-#endif
-        for (MFIter mfi = MakeMFIter(lev); mfi.isValid(); ++mfi) {
-            int gid = mfi.index();
-            int tid = mfi.LocalTileIndex();
-            auto& ptile = plev[std::make_pair(gid, tid)];
-            auto& soa = ptile.GetStructOfArrays();
-            const auto np = ptile.numParticles();
-            if (np == 0) { continue; }
-
-            auto withdrawn_ptr = soa.GetIntData(IntIdx::withdrawn).data();
-
-            amrex::ParallelFor(np, [=] AMREX_GPU_DEVICE (int i) noexcept {
-                withdrawn_ptr[i] = 0;
+        for (ParIterType pti(*this, lev); pti.isValid(); ++pti) {
+            auto ptd = pti.GetParticleTile().getParticleTileData();
+            ParallelFor(pti.numParticles(), [=] AMREX_GPU_DEVICE (int i) noexcept {
+                int reasons = 0;
+                if (ptd.m_idata[IntIdx::withdrawn][i]) {
+                    for (int d = 0; d < diseases; ++d) {
+                        if (ptd.m_runtime_idata[i0(d) + IntIdxDisease::status][i] == Status::infected &&
+                            (isSymptomatic(i, ptd, d) || ptd.m_runtime_rdata[r0(d) + RealIdxDisease::treatment_timer][i] > 0)) {
+                            reasons |= 1 << d;
+                        }
+                    }
+                    if (reasons == 0) { reasons = Withdrawal::shelter; }
+                }
+                ptd.m_runtime_idata[Withdrawal::index(diseases)][i] = reasons;
             });
         }
     }

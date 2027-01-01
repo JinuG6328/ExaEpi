@@ -204,6 +204,8 @@ void writePlotFile (const AgentContainer& pc,                      /*!< Agent (p
             }
         }
 
+        int_varnames.push_back("withdrawal_reasons");
+        write_int_comp.push_back(1);
 #ifdef AMREX_USE_HDF5
         pc.WritePlotFileHDF5(amrex::Concatenate("plt", step, 5), "agents", write_real_comp, write_int_comp, real_varnames,
                              int_varnames, "ZLIB@3");
@@ -226,6 +228,7 @@ void readCheckpointFile (const std::string restart_chkfile, /*!< checkpoint file
     const std::string level_prefix{"Level_"};
     const int lev = 0;
 
+    bool legacy = false;
     // Header
     {
         const std::string File(restart_chkfile + "/ExaEpiHeader");
@@ -241,6 +244,8 @@ void readCheckpointFile (const std::string restart_chkfile, /*!< checkpoint file
         std::string line, word;
 
         std::getline(is, line);
+        legacy = line == "Checkpoint version: 1";
+        if (!legacy && line != "Checkpoint version: 2") { amrex::Abort("Unsupported ExaEpi checkpoint version: " + line); }
 
         is >> cur_time;
         is >> step;
@@ -265,7 +270,15 @@ void readCheckpointFile (const std::string restart_chkfile, /*!< checkpoint file
                     amrex::MultiFabFileFullPrefix(lev, restart_chkfile, level_prefix, "disease_stats_" + std::to_string(i)));
     }
 
+    const int comps = pc.NumRuntimeIntComps();
+    if (legacy) {
+        amrex::Print() << "Legacy checkpoint has no withdrawal reasons. Retaining isolation for withdrawn symptomatic "
+                          "and hospitalized agents.\n";
+        pc.ResizeRuntimeIntComp(comps - 1, true);
+    }
     pc.Restart(restart_chkfile, "agents");
+    if (legacy) { pc.ResizeRuntimeIntComp(comps, true); }
+    pc.restoreWithdrawalState(legacy);
     pc.restoreSchoolClosureState();
 
     pc.comm_mf.define(comm_mf_ptr->boxArray(), comm_mf_ptr->DistributionMap(), 1, 0);
@@ -301,7 +314,7 @@ void writeCheckpointFile (const AgentContainer& pc,                      /*!< Ag
 
         HeaderFile.precision(17);
 
-        HeaderFile << "Checkpoint version: 1\n";
+        HeaderFile << "Checkpoint version: 2\n";
 
         HeaderFile << cur_time << "\n";
 

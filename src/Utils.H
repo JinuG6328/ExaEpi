@@ -78,6 +78,11 @@ struct TestParams {
 
     int shelter_start = -1;
     int shelter_length = 0;
+    double shelter_compliance = 0.95;
+
+    double scheduledShelter (int day) const {
+        return shelter_start >= 0 && day >= shelter_start && day - shelter_start < shelter_length ? shelter_compliance : 0;
+    }
 
     int school_closure_start = -1;
     int school_closure_length = 0;
@@ -108,7 +113,8 @@ struct DailyPolicy {
     amrex::Real school_scale = 1;
     std::optional<amrex::Real> isolation_day_0;
     std::optional<amrex::Real> travel_prob;
-    bool school_closed = false; ///< Resolved from the closure window or an explicit one-day override.
+    bool school_closed = false;    ///< Resolved from the closure window or an explicit one-day override.
+    double shelter_compliance = 0; ///< Effective fraction today. Zero releases only shelter.
 
     // Native inputs, in the same units and order as in the inputs file.
     using Rates = std::array<amrex::Real, 6>;

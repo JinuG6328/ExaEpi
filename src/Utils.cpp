@@ -6,6 +6,7 @@
 #include <AMReX_Box.H>
 #include <AMReX_CoordSys.H>
 #include <AMReX_Geometry.H>
+#include <AMReX_Gpu.H>
 #include <AMReX_IntVect.H>
 #include <AMReX_ParallelDescriptor.H>
 #include <AMReX_ParmParse.H>
@@ -80,6 +81,11 @@ void ExaEpi::Utils::getTestParams (TestParams& params, /*!< Test parameters */
 
     pp.query("shelter_start", params.shelter_start);
     pp.query("shelter_length", params.shelter_length);
+    pp.query("shelter_compliance", params.shelter_compliance);
+    if (params.shelter_start < -1 || params.shelter_length < 0 ||
+        !(params.shelter_compliance >= 0 && params.shelter_compliance <= 1)) {
+        amrex::Abort("Expected agent.shelter_start >= -1, agent.shelter_length >= 0 and agent.shelter_compliance in [0,1]");
+    }
 
     pp.query("school_closure_start", params.school_closure_start);
     pp.query("school_closure_length", params.school_closure_length);
@@ -98,28 +104,28 @@ void ExaEpi::Utils::getTestParams (TestParams& params, /*!< Test parameters */
     pp.query("fast", params.fast);
     pp.query("daily_control", params.daily_control);
     if (params.daily_control) {
-#ifdef AMREX_USE_GPU
-        amrex::Abort("agent.daily_control requires a CPU build");
-#else
         if (ParallelDescriptor::NProcs() != 1 || params.ic_type != ICType::Census || params.num_diseases != 1) {
             amrex::Abort("agent.daily_control requires one process and a single-disease Census simulation");
         }
         if (params.fast || params.weather_int > 0 || params.air_travel_int > 0) {
             amrex::Abort("agent.daily_control requires agent.fast=0 with weather and air travel disabled");
         }
-#endif
     }
 }
 
 namespace {
-Real readRate (const std::string& value, const std::string& field, bool multiplier = false) {
+double readNumber (const std::string& value, const std::string& field, bool multiplier = false) {
     std::istringstream input(value);
     double number = 0;
     if (!(input >> number) || !input.eof() || !std::isfinite(number) || number < 0 ||
         number > (multiplier ? std::numeric_limits<Real>::max() : 1.0)) {
         amrex::Abort(field + (multiplier ? " must be a finite nonnegative multiplier" : " must be in [0,1]"));
     }
-    return static_cast<Real>(number);
+    return number;
+}
+
+Real readRate (const std::string& value, const std::string& field, bool multiplier = false) {
+    return static_cast<Real>(readNumber(value, field, multiplier));
 }
 
 DailyPolicy::Rates readRates (const std::string& value, const std::string& field) {
@@ -134,18 +140,21 @@ DailyPolicy::Rates readRates (const std::string& value, const std::string& field
     return rates;
 }
 
-int readScheduleInt (const std::string& value, const std::string& field, bool length = false) {
+int readScheduleInt (const std::string& value, const std::string& field, int minimum = 1) {
     int number = 0;
     const auto end = value.data() + value.size();
     const auto result = std::from_chars(value.data(), end, number);
-    if (result.ec != std::errc{} || result.ptr != end || (length ? number < 0 : (number != -1 && number < 1))) {
-        amrex::Abort(field + (length ? " must be a nonnegative integer" : " must be -1 or a positive integer"));
+    if (result.ec != std::errc{} || result.ptr != end || (number < minimum && !(minimum == 1 && number == -1))) {
+        amrex::Abort(field +
+                     (minimum == 1 ? " must be -1 or a positive integer" : " must be an integer >= " + std::to_string(minimum)));
     }
     return number;
 }
 } // namespace
 
 DailyPolicy ExaEpi::Utils::readDailyPolicy (int day, const TestParams& params) {
+    // Finish kernels on all streams before replacing device parameters or resetting the GPU RNG.
+    Gpu::synchronize();
     std::cout << "READY " << day << std::endl;
     std::string line;
     if (!std::getline(std::cin, line)) { amrex::Abort("agent.daily_control: missing command for day " + std::to_string(day)); }
@@ -175,6 +184,10 @@ DailyPolicy ExaEpi::Utils::readDailyPolicy (int day, const TestParams& params) {
 
     int closure_start = params.school_closure_start;
     int closure_length = params.school_closure_length;
+    int shelter_start = params.shelter_start;
+    int shelter_length = params.shelter_length;
+    double compliance = params.shelter_compliance;
+    std::optional<bool> shelter_on;
     std::set<std::string> seen;
     for (std::string field; command >> field;) {
         const auto eq = field.find('=');
@@ -183,7 +196,16 @@ DailyPolicy ExaEpi::Utils::readDailyPolicy (int day, const TestParams& params) {
         const auto value = field.substr(eq + 1);
         if (!seen.insert(key).second) { amrex::Abort(error + "duplicate control " + key); }
         const std::string context = error + key;
-        if (key == "school_closed") {
+        if (key == "shelter_on") {
+            if (value != "0" && value != "1") { amrex::Abort(context + " must be 0 or 1"); }
+            shelter_on = value == "1";
+        } else if (key == "shelter_compliance" || key == "agent.shelter_compliance") {
+            compliance = readNumber(value, context);
+        } else if (key == "agent.shelter_start") {
+            shelter_start = readScheduleInt(value, context, -1);
+        } else if (key == "agent.shelter_length") {
+            shelter_length = readScheduleInt(value, context, 0);
+        } else if (key == "school_closed") {
             if (value != "0" && value != "1") { amrex::Abort(error + "school_closed must be 0 or 1"); }
             policy.school_closed = value == "1";
         } else if (key == "work_scale") {
@@ -236,7 +258,7 @@ DailyPolicy ExaEpi::Utils::readDailyPolicy (int day, const TestParams& params) {
         } else if (key == "agent.school_closure_start") {
             closure_start = readScheduleInt(value, context);
         } else if (key == "agent.school_closure_length") {
-            closure_length = readScheduleInt(value, context, true);
+            closure_length = readScheduleInt(value, context, 0);
         } else if (key == "disease.child_compliance") {
             policy.child_compliance = readRate(value, context);
         } else if (key == "disease.child_hh_closure") {
@@ -245,6 +267,13 @@ DailyPolicy ExaEpi::Utils::readDailyPolicy (int day, const TestParams& params) {
             amrex::Abort(error + "unknown control " + key);
         }
     }
+    const bool direct_rate = seen.count("shelter_compliance") != 0;
+    if ((shelter_on || direct_rate) && (seen.count("agent.shelter_start") || seen.count("agent.shelter_length"))) {
+        amrex::Abort(error + "choose either direct shelter controls or the agent.shelter_* window");
+    }
+    if (direct_rate && seen.count("agent.shelter_compliance")) { amrex::Abort(error + "duplicate shelter compliance"); }
+    const bool scheduled = shelter_start >= 0 && day >= shelter_start && day - shelter_start < shelter_length;
+    policy.shelter_compliance = shelter_on.value_or(direct_rate || scheduled) ? compliance : 0;
     if (seen.count("isolation_day_0") && policy.withdrawal[0]) {
         amrex::Abort(error + "choose either isolation_day_0 or agent.symptomatic_withdraw_compliance_day_0");
     }

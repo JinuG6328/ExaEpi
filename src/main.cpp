@@ -257,7 +257,7 @@ void runAgent () {
                          << "home_i " << "home_j " << "work_i " << "work_j " << "hosp_i " << "hosp_j " << "trav_i " << "trav_j "
                          << "nborhood " << "hh_cluster " << "school_grade " << "school_id " << "school_closed " << "naics "
                          << "workgroup " << "work_nborhood " << "withdrawn " << "random_travel " << "air_travel " << "status "
-                         << "symptomatic\n";
+                         << "symptomatic withdrawal_reasons\n";
                 agents_f.close();
             }
 #endif
@@ -546,9 +546,7 @@ void runAgent () {
                 }
             }
 
-            if (params.shelter_start > 0 && params.shelter_start == i) { pc.shelterStart(); }
-
-            if (params.shelter_start > 0 && params.shelter_start + params.shelter_length == i) { pc.shelterStop(); }
+            pc.setShelter(params.daily_control ? policy.shelter_compliance : params.scheduledShelter(i));
 
             const int closure_start = params.school_closure_start;
             if (params.daily_control) {

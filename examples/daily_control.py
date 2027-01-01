@@ -12,6 +12,7 @@ NUMERIC_FIELDS = {
     "work_scale", "community_scale", "neighborhood_scale", "school_scale",
     "isolation_day_0", "travel_prob", "travel_scale",
     "disease.xmit_work", "disease.child_compliance", "agent.random_travel_prob",
+    "shelter_compliance", "agent.shelter_compliance",
 }
 VECTOR_FIELDS = {
     "disease.xmit_comm", "disease.xmit_hood", "disease.xmit_hh_adult", "disease.xmit_hh_child",
@@ -41,13 +42,19 @@ def command(day, action, seed):
         raise ValueError(f"Choose travel_prob, travel_scale or agent.random_travel_* on day {day}")
     if "school_closed" in fields and ("agent.school_closure_start" in fields or "agent.school_closure_length" in fields):
         raise ValueError(f"Choose either school_closed or agent.school_closure_* on day {day}")
+    if ("shelter_on" in fields or "shelter_compliance" in fields) and (
+        "agent.shelter_start" in fields or "agent.shelter_length" in fields
+    ):
+        raise ValueError(f"Choose direct shelter controls or the agent.shelter_* window on day {day}")
+    if "shelter_compliance" in fields and "agent.shelter_compliance" in fields:
+        raise ValueError(f"Duplicate shelter compliance on day {day}")
     parts = [str(day), preset, str(seed)]
     for key, value in fields.items():
         if key == "preset":
             continue
-        if key == "school_closed":
+        if key in ("school_closed", "shelter_on"):
             if type(value) is not bool:
-                raise ValueError(f"school_closed must be a boolean on day {day}")
+                raise ValueError(f"{key} must be a boolean on day {day}")
             value = int(value)
         elif key in NUMERIC_FIELDS:
             if not _probability(value):
@@ -59,7 +66,10 @@ def command(day, action, seed):
         elif key in ("agent.random_travel_int", "agent.school_closure_start"):
             if type(value) is not int or not (value == -1 or 1 <= value < 2**31):
                 raise ValueError(f"{key} must be -1 or a positive 32-bit integer on day {day}")
-        elif key == "agent.school_closure_length":
+        elif key == "agent.shelter_start":
+            if type(value) is not int or not -1 <= value < 2**31:
+                raise ValueError(f"{key} must be a 32-bit integer >= -1 on day {day}")
+        elif key in ("agent.school_closure_length", "agent.shelter_length"):
             if type(value) is not int or not 0 <= value < 2**31:
                 raise ValueError(f"{key} must be a nonnegative 32-bit integer on day {day}")
         elif key == "disease.child_hh_closure":

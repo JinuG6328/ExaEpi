@@ -74,15 +74,16 @@ mpirun -np 1 ./agent ../../examples/inputs.ca agent.restart=chk00000
 
 ## Daily policy control
 
-Set `agent.daily_control=1` to combine seven high-level controls, 19
-[native inputs](#set-native-inputs-by-day) and the `N/C/W/I` presets each day.
+Set `agent.daily_control=1` to combine the seven original controls,
+[shelter-in-place](#shelter-in-place), [native inputs](#set-native-inputs-by-day)
+and the `N/C/W/I` presets each day.
 Supply a [JSON schedule](examples/daily_schedule.json) or choose each action
 from Python as observations arrive. One `agent` process keeps the population
 in memory. Checkpoints still follow `agent.check_int`.
 With the default `agent.daily_control=0`, existing runs read no policy commands.
 
-Use a single CPU process with one Census disease, `agent.fast=0`, weather
-and air travel disabled. The [Python driver](examples/daily_control.py) uses
+Use one process on CPU or GPU with one Census disease, `agent.fast=0`,
+weather and air travel disabled. The [Python driver](examples/daily_control.py) uses
 only the Python 3 standard library. OpenMP is supported. For reproducible
 comparisons use `OMP_NUM_THREADS=1`, or restart both runs from the same
 checkpoint with the same seed and thread count. With multiple threads,
@@ -105,9 +106,27 @@ python3 ../../examples/daily_control.py ../../build/bin/agent ../../examples/inp
 The driver enables daily control, sets `agent.nsteps` to the schedule length
 and writes diagnostics to `output.dat`. The JSON file contains one entry per day
 starting at day 0. Replace `@../../examples/daily_schedule.json` with
-`CNWINCN` to run the original seven-day preset sequence. To try all 19 native
+`CNWINCN` to run the original seven-day preset sequence. To try the original 19 native
 inputs across seven days, use `@../../examples/daily_native_schedule.json`
 in a fresh run directory.
+
+### CUDA build
+
+For an NVIDIA A100, build from the repository root and run the synthetic
+test on a node with one GPU visible. Adjust the architecture for other GPUs.
+Use `build-cuda/bin/agent` with the same Python driver and schedules as above.
+
+```sh
+cmake -S . -B build-cuda -DCMAKE_BUILD_TYPE=Release -DAMReX_MPI=OFF \
+  -DAMReX_GPU_BACKEND=CUDA -DAMReX_CUDA_ARCH=8.0 -DCMAKE_CUDA_ARCHITECTURES=80 \
+  -DCMAKE_CXX_STANDARD=20 -DCMAKE_CUDA_STANDARD=20
+cmake --build build-cuda --parallel 4
+python3 tests/regression/run_shelter.py build-cuda/bin/agent
+```
+
+The controller runs on the host. ExaEpi waits for outstanding GPU work
+before updating daily rates or reseeding. CPU and GPU random streams can
+produce different trajectories.
 
 ### Combine controls
 
@@ -223,6 +242,54 @@ and length in the inputs file or on the command line.
 ]
 ```
 
+### Shelter-in-place
+
+Use `shelter_on` to switch the order on or off for one day. A direct
+`shelter_compliance` fraction in [0, 1] activates that fraction for the day.
+An explicit `"shelter_on": false` takes precedence. This
+[example](examples/daily_shelter.json) holds participation at 50% for two
+days, raises it to 60%, lifts the order, then restores the original 50%.
+
+```json
+[
+  {"shelter_compliance": 0.5},
+  {"shelter_compliance": 0.5},
+  {"shelter_compliance": 0.6},
+  {"shelter_on": false},
+  {"shelter_on": true, "shelter_compliance": 0.5}
+]
+```
+
+For a scheduled order, set `agent.shelter_start` (first day, including 0,
+or -1 to disable), `agent.shelter_length` (nonnegative days), and
+`agent.shelter_compliance` (default 0.95) in the inputs file. All three
+also work as one-day native overrides. The native fraction alone follows
+the window. Use `"shelter_on": true` to apply the configured fraction outside
+the window. Omitted controls and `N` follow the original schedule.
+Choose either direct controls or a window override on a given day,
+and supply the fraction only once.
+
+Single-process Census uses a fixed ordering of permanent agent IDs. For
+population size N, the first round(N × fraction) IDs in this ordering are
+selected. Raising compliance adds agents and lowering it removes the last
+ones added. Daily seeds, commuting, switching off and restarting from a
+single-process Census checkpoint preserve that order. Deceased agents are excluded without
+replacement. UrbanPop and multi-rank runs use a fixed per-ID threshold,
+so their scheduled fractions are approximate.
+
+`withdrawn` stays 1 while **either** shelter or medical isolation applies.
+Lifting shelter preserves symptom and hospital isolation. Recovering or
+leaving hospital preserves shelter. Withdrawn agents stay home unless
+hospitalized and can still have household contacts. In single-disease
+plot files, `withdrawal_reasons` is 0 for neither, 1 for medical isolation,
+1024 for shelter and 1025 for both.
+
+Version 2 checkpoints store the separate reasons. Version 1 checkpoints
+only stored `withdrawn`. When loading them ExaEpi retains medical isolation
+for withdrawn symptomatic or hospitalized agents and reevaluates shelter
+from today's settings. The original causes of overlapping withdrawals
+cannot be recovered exactly. New checkpoints require an updated executable.
+
 ### Choose a policy from observations
 
 Start again from the repository root. This example uses the previous day's
@@ -263,7 +330,7 @@ Row `d` is recorded **before** day `d` contacts. A contact change on day
 Other controllers can launch `agent <inputs> agent.daily_control=1` directly.
 Read stdout line by line, ignoring ordinary logs. For each `READY <day>`,
 write and flush one line on stdin using `<day> <preset> <seed> [key=value ...]`.
-Use `0` or `1` for `school_closed` on stdin, JSON booleans in files and Python
+Use `0` or `1` for `school_closed` and `shelter_on` on stdin, JSON booleans in files and Python
 booleans in callbacks. Encode arrays on stdin as six comma-separated values
 without spaces. These commands apply a preset on day 21, combine fields
 on day 22 and restore the input settings on day 23.
@@ -284,25 +351,30 @@ infections clear.
 - For a restart, keep the matching diagnostic history in the run directory.
   With `agent.restart=chk00021 agent.nsteps=28`, the first prompt is
   `READY 21` and the last is `READY 27` if the run completes.
-  Keep daily control enabled and supply the original closure and travel
+  Keep daily control enabled and supply the original shelter, closure and travel
   settings again. This restores the scheduled school state even when the
   checkpoint saved a one-day closure. Restarting without daily control
   can leave schools closed until a scheduled reopening.
   The Python schedule is indexed from day 0, including on restart.
 
-**Reproducibility note.** Census random travel now selects valid community
+**Reproducibility note.** Earlier builds moved withdrawn agents to work
+even though the contact kernels excluded them. Keeping them home changes
+particle order and can change fixed-seed trajectories even with shelter
+disabled. Census random travel now selects valid community
 cell centers and excludes padding cells. Older builds used grid indices as
 physical coordinates. Runs with random travel enabled can therefore differ
 from older builds, including runs using only the input-file travel schedule.
 
-Run these checks from the repository root. The first compares diagnostics and
+Run these CPU checks from the repository root. The first compares diagnostics and
 checkpoint files against ordinary input-file runs on synthetic data. The
 second reuses objects from a CPU build with CMake's Unix Makefiles generator
-to check every age and school slot, closure interactions and travel behavior.
+to check age and school rates, travel, recovery and hospital outcomes.
+The third checks shelter membership by particle ID across days and a restart.
 
 ```sh
 python3 tests/regression/run_daily_control.py build/bin/agent
 python3 tests/regression/run_school_closure.py build
+python3 tests/regression/run_shelter.py build/bin/agent
 ```
 
 ## Looking at the output

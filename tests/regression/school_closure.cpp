@@ -1,4 +1,4 @@
-// CPU regressions for the fast contact kernels and random travel. All data are synthetic.
+// CPU regressions for contact kernels, daily policies and random travel. All data are synthetic.
 #include "AgentContainer.H"
 #include <AMReX.H>
 #include <AMReX_ParmParse.H>
@@ -211,6 +211,71 @@ void testDailyRates () {
     Print() << "PASS: daily age, school, closure and withdrawal rates and baseline restoration\n";
 }
 
+// Isolate one symptomatic agent and admit two others while everyone is already sheltered.
+void testShelter () {
+    using namespace amrex;
+    ParmParse disease("disease_shelter");
+    disease.addarr("hospitalization_days", Vector<Real>(AgeGroups::total, 1));
+    disease.addarr("CHR", Vector<Real>(AgeGroups::total, 1));
+    disease.addarr("CIC", Vector<Real>(AgeGroups::total, 0));
+    disease.addarr("hospCVF", Vector<Real>{0, 0, 0, 0, 0, 1});
+    const auto geom = getGeometry(2);
+    const BoxArray ba(geom.Domain());
+    const DistributionMapping dm(ba);
+    AgentContainer agents(geom, dm, ba, 1, {"shelter"}, false, ExaEpi::ICType::Census);
+    agents.m_symptomatic_withdraw_compliance_day_0 = {0, 0, 1, 0, 0, 0};
+    MFPtrVec stats;
+    stats.push_back(std::make_unique<MultiFab>(ba, dm, 5, 0));
+    stats[0]->setVal(0);
+
+    constexpr std::array ages{2, 3, 5, 4}; // Home recovery, discharge, death, uninfected worker.
+    for (MFIter mfi = agents.MakeMFIter(0); mfi.isValid(); ++mfi) {
+        auto& tile = agents.DefineAndReturnParticleTile(0, mfi);
+        tile.resize(ages.size());
+        auto data = tile.getParticleTileData();
+        for (int i = 0; i < 4; ++i) {
+            setAgentData(data, i, 0, 0, geom.CellSizeArray(), i + 1, 0, ages[i], i, 0, 1);
+            data.m_idata[IntIdx::work_i][i] = 1;
+            if (i == 3) { continue; }
+            data.m_runtime_idata[IntIdxDisease::status][i] = Status::infected;
+            data.m_runtime_idata[IntIdxDisease::symptomatic][i] = SymptomStatus::symptomatic;
+            data.m_runtime_rdata[RealIdxDisease::incubation_period][i] = 1;
+            data.m_runtime_rdata[RealIdxDisease::hospital_delay][i] = i == 0 ? 3 : 0;
+            data.m_runtime_rdata[RealIdxDisease::infectious_period][i] = 2;
+        }
+    }
+    agents.setShelter(1);
+    agents.updateStatus(stats);
+    agents.setShelter(0);
+    auto data = agents.GetParticles(0).begin()->second.getParticleTileData();
+    for (int i = 0; i < 4; ++i) {
+        AMREX_ALWAYS_ASSERT(data.m_idata[IntIdx::withdrawn][i] == (i != 3));
+        AMREX_ALWAYS_ASSERT(inHospital(i, data) == (i == 1 || i == 2));
+    }
+    agents.setShelter(1);
+    agents.updateStatus(stats);
+    constexpr std::array outcomes{Status::immune, Status::immune, Status::dead, Status::never};
+    for (int i = 0; i < 4; ++i) {
+        AMREX_ALWAYS_ASSERT(!inHospital(i, data) && data.m_runtime_idata[IntIdxDisease::status][i] == outcomes[i]);
+        AMREX_ALWAYS_ASSERT(data.m_idata[IntIdx::withdrawn][i] == (i != 2));
+    }
+    agents.moveAgentsToWork();
+    auto morning = agents.GetParticles(0).begin()->second.getParticleTileData();
+    for (int i = 0; i < 4; ++i) {
+        if (morning.m_idata[IntIdx::withdrawn][i]) {
+            AMREX_ALWAYS_ASSERT(morning[i].pos(0) == 0.5_prt * geom.CellSize(0));
+        }
+    }
+    agents.setShelter(0);
+    for (int i = 0; i < 4; ++i) { AMREX_ALWAYS_ASSERT(morning.m_idata[IntIdx::withdrawn][i] == 0); }
+    agents.setShelter(1);
+    for (int i = 0; i < 4; ++i) {
+        const bool alive = morning.m_runtime_idata[IntIdxDisease::status][i] != Status::dead;
+        AMREX_ALWAYS_ASSERT(morning.m_idata[IntIdx::withdrawn][i] == alive);
+    }
+    Print() << "PASS: shelter, symptomatic isolation, hospital outcomes and commuting\n";
+}
+
 void testRandomTravel () {
     using namespace amrex;
     constexpr int communities = 4, count = 128;
@@ -264,6 +329,7 @@ int main (int argc, char** argv) {
     amrex::Initialize(argc, argv);
     runTest();
     testDailyRates();
+    testShelter();
     testRandomTravel();
     amrex::Finalize();
     return 0;

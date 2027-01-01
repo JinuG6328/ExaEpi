@@ -289,13 +289,13 @@ struct GetCommunityIndex {
 };
 
 #ifdef AMREX_USE_CUDA
-#define devMemset cudaMemset
+#define devMemset(p, v, s) AMREX_GPU_SAFE_CALL(cudaMemsetAsync((p), (v), (s), amrex::Gpu::gpuStream()))
 #else
 #ifdef AMREX_USE_SYCL
 #define devMemset(p, v, s) (Gpu::Device::streamQueue().memset((p), (v), (s)).wait())
 #else
 #ifdef AMREX_USE_HIP
-#define devMemset(p, v, s) ((void)hipMemset((p), (v), (s)))
+#define devMemset(p, v, s) AMREX_GPU_SAFE_CALL(hipMemsetAsync((p), (v), (s), amrex::Gpu::gpuStream()))
 #else
 #define devMemset memset
 #endif

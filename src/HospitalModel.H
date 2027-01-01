@@ -71,6 +71,7 @@ void HospitalModel<PCType, PTDType, PType>::treatAgents (PCType& a_agents, /*!< 
 
             auto age_group_ptr = soa.GetIntData(IntIdx::age_group).data();
             auto withdrawn_ptr = soa.GetIntData(IntIdx::withdrawn).data();
+            auto reasons = soa.GetIntData(IntIdx::nattribs + Withdrawal::index(n_disease)).data();
             auto home_i_ptr = soa.GetIntData(IntIdx::home_i).data();
             auto home_j_ptr = soa.GetIntData(IntIdx::home_j).data();
             auto hosp_i_ptr = soa.GetIntData(IntIdx::hosp_i).data();
@@ -192,8 +193,7 @@ void HospitalModel<PCType, PTDType, PType>::treatAgents (PCType& a_agents, /*!< 
                                     static_cast<ParticleReal>(RandomGamma(immune_length_alpha, immune_length_beta, engine)) +
                                     static_cast<ParticleReal>(immune_length_loc);
                             symptomatic_ptrs[d][i] = SymptomStatus::presymptomatic;
-                            // don't withdraw yet since the agent could still have another disease
-                            // withdrawn_ptr[i] = 0;
+                            Withdrawal::set(withdrawn_ptr[i], reasons[i], 1 << d, false);
                             timer_ptrs[d][i] = 0.0_prt;
                         }
                     }
@@ -242,6 +242,7 @@ void HospitalModel<PCType, PTDType, PType>::treatAgents (PCType& a_agents, /*!< 
                     }
                     hosp_i_ptr[i] = -1;
                     hosp_j_ptr[i] = -1;
+                    reasons[i] = 0;
                     withdrawn_ptr[i] = 0;
                 } else {
                     // check if agent can be discharged from hospital
@@ -253,7 +254,6 @@ void HospitalModel<PCType, PTDType, PType>::treatAgents (PCType& a_agents, /*!< 
                         // discharge patient
                         hosp_i_ptr[i] = -1;
                         hosp_j_ptr[i] = -1;
-                        withdrawn_ptr[i] = 0;
                         PType& p = pstruct[i];
                         p.pos(0) = static_cast<ParticleReal>((home_i_ptr[i] + 0.5_rt) * dx[0]);
                         p.pos(1) = static_cast<ParticleReal>((home_j_ptr[i] + 0.5_rt) * dx[1]);

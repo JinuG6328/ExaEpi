@@ -73,9 +73,8 @@ class AgentContainer : public amrex::ParticleContainer<0, 0, RealIdx::nattribs, 
 
     void infectAgents(MFPtrVec&);
 
-    void shelterStart();
-
-    void shelterStop();
+    void setShelter(double compliance);
+    void restoreWithdrawalState(bool legacy);
 
     void schoolClosureStart();
 
@@ -145,11 +144,11 @@ class AgentContainer : public amrex::ParticleContainer<0, 0, RealIdx::nattribs, 
     ActiveWeather* awd;
 
   protected:
-    bool m_schools_closed = false;              ///< Allocate extra source groups only during closure.
-    amrex::Real m_shelter_compliance = 0.95_rt; /*!< Shelter-in-place compliance rate */
+    bool m_schools_closed = false;      ///< Allocate extra source groups only during closure.
+    double m_active_shelter = 0;
 
-    std::vector<DiseaseParm*> m_h_parm;         /*!< Disease parameters */
-    std::vector<DiseaseParm*> m_d_parm;         /*!< Disease parameters (GPU device) */
+    std::vector<DiseaseParm*> m_h_parm; /*!< Disease parameters */
+    std::vector<DiseaseParm*> m_d_parm; /*!< Disease parameters (GPU device) */
 
     struct DailyBaseline {
         DiseaseParm disease;

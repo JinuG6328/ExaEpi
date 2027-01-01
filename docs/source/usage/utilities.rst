@@ -48,7 +48,9 @@ Data is either written as an ``int`` or a ``real``.
 
   - Int data
 
-    - ``withdrawn``: Marks whether the agent is withdrawn. 0 for not withdrawn, 1 for withdrawn.
+    - ``withdrawn``: 1 while shelter or any medical withdrawal applies, otherwise 0.
+
+    - ``withdrawal_reasons``: Bit mask of active reasons. Bit 10 (1024) indicates shelter. Bit d indicates medical withdrawal for disease d, indexed from 0. For one disease, 1025 means both reasons apply.
 
     - ``status``: Ranges from 0 to 4, indicating disease status. Corresponds to never infected, infected, immune, susceptible, and dead, respectively.
 

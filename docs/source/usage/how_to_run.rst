@@ -86,11 +86,15 @@ The following are inputs for the overall simulation:
 * ``agent.seed`` (`long integer`, default ``0``)
     Use this to specify the random seed to use for the run.
 * ``agent.shelter_start`` (`integer`, default ``-1``)
-    Day on which to start shelter-in-place. Disabled when set to -1.
+    First shelter-in-place day, including day 0. Disabled when set to -1.
 * ``agent.shelter_length`` (`integer`, default ``0``)
     Number of days shelter-in-place is in effect.
 * ``agent.shelter_compliance`` (`float`, default ``0.95``)
-    Fraction of agents that comply with shelter-in-place order.
+    Fraction in [0, 1] selected by a stable ordering of agent IDs. The same
+    fraction selects the same agents across days. Raising it keeps existing
+    participants and adds more. With ``agent.daily_control=1``, use
+    ``shelter_on`` and ``shelter_compliance`` to override today's order.
+    Ending shelter leaves medical isolation in effect.
 * ``agent.school_closure_start`` (`integer`, default ``-1``)
     Day on which to close all schools and daycares. Disabled when set to -1. While closed, every agent
     with a school (students and educators) has no school interactions, educators have no work interactions,
